@@ -9,6 +9,7 @@
 !.luacheckrc
 !.github
 !.busted
+!.agents
 
 # ignore generated files
 src/dct.lua
