@@ -1,0 +1,12 @@
+local busted = {}
+
+busted._all = {
+	lua = "/usr/bin/lua5.1",
+	lpath = "extern/Scripts/?.lua;../src/?.lua",
+	helper = "extern/Scripts/dcs-world-api.lua",
+	output = "plainTerminal",
+	pattern = "test_",
+	ROOT = { ".", },
+}
+
+return busted

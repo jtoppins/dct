@@ -1,0 +1,5 @@
+*
+.*
+!.gitignore
+!Scripts/dcs-world-api.lua
+!Scripts/terrain.lua

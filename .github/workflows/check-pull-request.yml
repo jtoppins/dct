@@ -1,0 +1,24 @@
+name: check pull request
+
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+
+jobs:
+  make-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Install Packages
+        run: ./scripts/devel-setup
+
+      - name: Run Tests
+        run: make V=1 check

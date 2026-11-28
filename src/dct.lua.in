@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: LGPL-3.0
+
+-- Define the package name
+local pkgname = "dct"
+local _G      = _G
+
+-- Prevent duplicate loading
+if _G[pkgname] ~= nil then
+	error(string.format("package: `%s` already exists, skipping...",
+		pkgname))
+end
+
+-- Define the module table with submodules
+local libs = {
+	_VERSION     = "%VERSION%",
+	_DESCRIPTION = string.format("%s: DCS Dynamic Campaign Tools.", pkgname),
+	_COPYRIGHT   = "Copyright (c) 2019-2022,2024-2026 Jonathan Toppins",
+
+	-- Submodules
+}
+
+-- Register the module in the global environment
+_G[pkgname] = libs
+
+env.info(libs._DESCRIPTION.."; "..libs._COPYRIGHT.."; version: "..
+    libs._VERSION)
+
+-- Return the module table for use in requiring scripts
+return libs

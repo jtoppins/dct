@@ -1,0 +1,15 @@
+# Use this 'git ls-files -i --exclude-standard'
+# to check if there is something excluded that belongs
+# to the repository.
+
+.*
+*.zip*
+!.gitignore
+!.gitattributes
+!.luacheckrc
+!.github
+!.busted
+
+# ignore generated files
+src/dct.lua
+docs/_reference
