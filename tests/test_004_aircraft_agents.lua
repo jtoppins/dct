@@ -4,6 +4,8 @@ require("dcsext")
 require("dct")
 
 local event = require("dct.event")
+local Agent = require("dct.ai.Agent")
+local WS    = require("dct.ai.WorldState")
 
 describe("dct.event", function()
 	it("bases DCT event ids past the DCS event space", function()
@@ -150,5 +152,185 @@ describe("dct.ai.utils", function()
 			x = 0, y = 0, z = 0,
 		}))
 		Unit.getDescByName = old
+	end)
+end)
+
+describe("dct.ai.Agent aircraft behaviors", function()
+	local Sensor = require("dct.interfaces.Sensor")
+	local class  = require("dcsext.class")
+
+	-- fake DCS group backed by closures; the DCS stub provides no
+	-- factories
+	local function mkgroup(name, owner, units)
+		local grp = {
+			_name  = name,
+			_owner = owner or 2,
+			_units = units or {},
+		}
+
+		function grp:getName()
+			return grp._name
+		end
+
+		function grp:getCoalition()
+			return grp._owner
+		end
+
+		function grp:getUnits()
+			return grp._units
+		end
+		return grp
+	end
+
+	describe("fromGroup", function()
+		it("builds desc.attributes as the units' union", function()
+			local grp = mkgroup("alpha", 2, {
+				{ name = "u1",
+				  getDesc = function()
+					return { attributes =
+					{ ["Refuelable"] = true,
+					  ["Air"] = true, } }
+				  end, },
+				{ name = "u2",
+				  getDesc = function()
+					return { attributes =
+					{ ["Air"] = true,
+					  ["Ground"] = true, } }
+				  end, },
+			})
+
+			local agent = Agent.fromGroup(grp)
+			assert.are_same(
+				{ Refuelable = true, Air = true,
+				  Ground = true, },
+				agent:getDescKey("attributes"))
+		end)
+
+		it("tolerates units without a desc", function()
+			local grp = mkgroup("alpha", 2, {
+				{ name = "u1", },
+				{ name = "u2",
+				  getDesc = function()
+					return { attributes =
+						 { ["Air"] = true, } }
+				  end, },
+			})
+
+			local agent = Agent.fromGroup(grp)
+			assert.are_same({ Air = true, },
+					agent:getDescKey("attributes"))
+		end)
+	end)
+
+	describe("getPoint", function()
+		local groups_byname
+		local orig_getbyname
+
+		before_each(function()
+			groups_byname = {}
+			orig_getbyname = Group.getByName
+			Group.getByName = function(name)
+				return groups_byname[name]
+			end
+		end)
+
+		after_each(function()
+			Group.getByName = orig_getbyname
+		end)
+
+		it("live-resolves the first tracked unit's position",
+		function()
+			local grp = mkgroup("alpha", 2, {
+				{ name = "u1",
+				  getPoint = function()
+					return { x = 1, y = 2, z = 3, }
+				  end, },
+				{ name = "u2",
+				  getPoint = function()
+					return { x = 9, y = 9, z = 9, }
+				  end, },
+			})
+			groups_byname["alpha"] = grp
+
+			local agent = Agent.fromGroup(grp)
+			assert.are_same({ x = 1, y = 2, z = 3, },
+					agent:getPoint())
+		end)
+
+		it("returns nil when no live units exist", function()
+			local agent = Agent("test", 2)
+			assert.is_nil(agent:getPoint())
+		end)
+	end)
+
+	describe("setHealth death notification", function()
+		it("posts a DCT_EVENT_DEAD on the world bus", function()
+			local sinks = {}
+			dcsem.setEventSinks(sinks)
+			local agent = Agent("alpha", 2)
+
+			agent:setHealth(WS.HEALTH.DEAD)
+
+			assert.is_equal(1, #sinks)
+			assert.is_equal(event.ID.DCT_EVENT_DEAD,
+					sinks[1].id)
+			assert.is_equal(agent, sinks[1].initiator)
+			dcsem.setEventSinks({})
+		end)
+
+		it("honors donotify=false and unchanged values",
+		function()
+			local sinks = {}
+			dcsem.setEventSinks(sinks)
+			local agent = Agent("alpha", 2)
+
+			agent:setHealth(WS.HEALTH.DEAD, false)
+			assert.is_equal(0, #sinks)
+
+			-- re-setting the same value must not re-notify
+			agent:setHealth(WS.HEALTH.DEAD)
+			assert.is_equal(0, #sinks)
+
+			-- but a change to dead does notify
+			agent:setHealth(WS.HEALTH.OPERATIONAL)
+			agent:setHealth(WS.HEALTH.DEAD)
+			assert.is_equal(1, #sinks)
+			dcsem.setEventSinks({})
+		end)
+	end)
+
+	describe("onEvent self filter", function()
+		local FakeSensor = class("FakeSensor", Sensor)
+
+		local function mkrecorded()
+			local rec = { events = {}, }
+
+			function FakeSensor:__init(agent)
+				Sensor.__init(self, agent, 10)
+			end
+
+			function FakeSensor:onEvent(evt)
+				rec.events[#rec.events + 1] = evt
+			end
+			return rec
+		end
+
+		it("ignores self-originated events", function()
+			local rec = mkrecorded()
+			local grp = mkgroup("alpha", 2)
+			local agent = Agent.fromGroup(grp)
+			agent:addSensor(function(a)
+				return FakeSensor(a)
+			end)
+			agent:setup()
+
+			agent:onEvent({ id = world.event.S_EVENT_HIT,
+					initiator = "someone-else", })
+			assert.is_equal(1, #rec.events)
+
+			agent:onEvent({ id = world.event.S_EVENT_HIT,
+					initiator = agent, })
+			assert.is_equal(1, #rec.events)
+		end)
 	end)
 end)
