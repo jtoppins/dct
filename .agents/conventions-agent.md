@@ -23,22 +23,39 @@ Context for any session or subagent designing `dct.ai` components
   `WorldState.createAll()` defaults and each composition sensor seeds
   the WS symbols it manages in its `setup()` hook
   (`AircraftSensor`, `SurfaceGroupSensor`, `FacilitySensor` are the
-  planned compositions). `Agent:setup()` seeds no WS itself. Agreed
-  semantics for the group-composition sensor: `INAIR` is true only when
-  all alive units are in air (mixed state -> false at construction);
-  `HEALTH` is `DEAD` (no alive units), `DAMAGED` (any alive unit with
-  `getLife() < getLife0()`), else `OPERATIONAL`; groups reporting zero
-  units keep the defaults.
+  planned compositions). `Agent:setup()` seeds no WS itself.
+  Agreed semantics for the aircraft composition sensor: the initial
+  `INAIR` state is seeded at setup from the live units (true only
+  when all live units are in air); `HEALTH` is not written at setup —
+  the agent is created `OPERATIONAL`.
+- **WorldState access protocol**: at runtime, WorldState symbols are
+  written only by Action classes; sensors publish observations as
+  Agent memory facts. The single exception is setup, where a sensor
+  may seed symbols that have no invalid value in their domain
+  (booleans such as `INAIR`) so goal relevance is correctly
+  calculated and planning considers all needed actions — e.g. the
+  aircraft sensor seeds the initial INAIR state, otherwise the
+  Takeoff action may never be chosen and the plan can never succeed.
+  `Agent:setHealth` is the sanctioned HEALTH lifecycle API (death
+  notify and tracker removal flow through it). WS `IDLE` is a special
+  case managed by the planner — the planner does not want to be idle —
+  so `Agent:replan()` clearing IDLE is sanctioned planner behavior.
+- Action order values follow category bands: Start (Takeoff) → Move
+  (GotoNode, GotoNodeType) → Terminal Action (A2ARefuel, Idle, Land).
+  The planner sequences categories by order and chooses within a
+  category by preconditions and cost (band mates share one order
+  value; they are alternatives in a plan, never sequence steps).
 - The tracked group set is frozen by `Agent:setup()`: `addGroup`
   asserts after setup, mirroring the component lock. `removeGroup`
   stays available for dead-group bookkeeping.
 
 ## Porting from the attic branch
 
-- Attic behavior is design intent. Deviations must be surfaced to the
-  author as questions, not silently "fixed"; agreed deviations are
-  recorded in the implementation plan.
-- Verify dcsext v12 signatures against `tests/extern/Scripts/dcsext/`
+- Attic code is scaffolding, not design intent: port its structure,
+  APIs, and patterns, but verify its logic independently and fix bugs
+  found, recording the fixes. Do not preserve attic behavior as
+  design intent.
+- Verify dcsext v13 signatures against `tests/extern/Scripts/dcsext/`
   before porting an attic call that used the pre-v12 `libs.*` paths.
 
 ### Source-of-truth map

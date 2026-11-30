@@ -334,3 +334,405 @@ describe("dct.ai.Agent aircraft behaviors", function()
 		end)
 	end)
 end)
+
+describe("dct.ai.sensors.Aircraft", function()
+	local Fact      = require("dct.interfaces.Fact")
+	local ValueFact = require("dct.objects.ValueFact")
+	local utils     = require("dct.ai.utils")
+	local dactions  = require("dct.ai.actions")
+	local dgoals    = require("dct.ai.goals")
+	local dsensors  = require("dct.ai.sensors")
+	local Registry  = require("dct.ai.Registry")
+
+	-- fake DCS controller recording tasks handed to it
+	local function mkctrl()
+		local ctrl = { options = {}, }
+
+		function ctrl:setOption(id, value)
+			ctrl.options[#ctrl.options + 1] =
+				{ id = id, value = value, }
+		end
+		return ctrl
+	end
+
+	local function mkunit(name, opts)
+		opts = opts or {}
+		local u = {
+			name  = name,
+			_fuel = opts.fuel or 1.0,
+			_inair = opts.inair or false,
+			_alive = opts.alive ~= false,
+			_exist = opts.exist ~= false,
+			_life  = opts.life or 100,
+			_life0 = opts.life0 or 100,
+			_desc  = opts.desc or
+				 { attributes = { Air = true,
+						  Airplanes = true, }, },
+		}
+
+		function u:getName()
+			return u.name
+		end
+
+		function u:getTypeName()
+			return opts.type or "F-16C"
+		end
+
+		function u:getPoint()
+			return { x = opts.x or 0, y = opts.y or 0,
+				 z = opts.z or 0, }
+		end
+
+		function u:getFuel()
+			return u._fuel
+		end
+
+		function u:isAlive()
+			return u._alive
+		end
+
+		function u:isExist()
+			return u._exist
+		end
+
+		function u:inAir()
+			return u._inair
+		end
+
+		function u:getLife()
+			return u._life
+		end
+
+		function u:getLife0()
+			return u._life0
+		end
+
+		function u:getDesc()
+			return u._desc
+		end
+		return u
+	end
+
+	local function mkgroup(name, owner, units)
+		local grp = {
+			_name  = name,
+			_owner = owner or 2,
+			_units = units or {},
+			_ctrl  = mkctrl(),
+		}
+
+		function grp:getName()
+			return grp._name
+		end
+
+		function grp:getCoalition()
+			return grp._owner
+		end
+
+		function grp:getUnits()
+			return grp._units
+		end
+
+		function grp:getController()
+			return grp._ctrl
+		end
+		return grp
+	end
+
+	local function mkairagent(grp)
+		local agent = Agent.fromGroup(grp)
+		agent:addSensor("Aircraft")
+		agent:setup()
+		return agent
+	end
+
+	local groups_byname
+	local orig_getbyname
+	local orig_airbases
+	local orig_ab_getbyname
+	local orig_getdescbyname
+
+	before_each(function()
+		Registry.reset()
+		dsensors.register()
+		dactions.register()
+		dgoals.register()
+
+		groups_byname = {}
+		orig_getbyname = Group.getByName
+		Group.getByName = function(name)
+			return groups_byname[name]
+		end
+
+		-- two airbases at 10km and 20km from the origin
+		orig_airbases = coalition.getAirbases
+		coalition.getAirbases = function(--[[side]])
+			local function mkbase(name, z)
+				return { getName = function()
+						return name end,
+					 getPoint = function()
+						return { x = 0, y = 0, z = z, }
+					 end, }
+			end
+			return {
+				mkbase("far", 20000),
+				mkbase("near", 10000),
+			}
+		end
+		orig_ab_getbyname = Airbase.getByName
+		Airbase.getByName = function(name)
+			local z = (name == "near") and 10000 or 20000
+			return { getPoint = function()
+					return { x = 0, y = 0, z = z, }
+				 end, }
+		end
+
+		orig_getdescbyname = Unit.getDescByName
+		Unit.getDescByName = function()
+			return { Kmax = 2, fuelMassMax = 3000, }
+		end
+	end)
+
+	after_each(function()
+		Group.getByName = orig_getbyname
+		coalition.getAirbases = orig_airbases
+		Airbase.getByName = orig_ab_getbyname
+		Unit.getDescByName = orig_getdescbyname
+	end)
+
+	it("appliesTo rejects non-aircraft agents", function()
+		local desc = { attributes = {}, }
+		local entry = Registry.resolve(Registry.KIND.SENSOR,
+					       "Aircraft")
+		assert.is_false(entry.appliesTo(desc))
+		desc.attributes = { Air = true, }
+		assert.is_true(entry.appliesTo(desc))
+	end)
+
+	it("seeds world state, facts, and options at setup", function()
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { fuel = 0.8, inair = true,
+				       x = 0, z = 0, }),
+			mkunit("u2", { fuel = 0.6, inair = true,
+				       x = 0, z = 0, }),
+		})
+		groups_byname["alpha"] = grp
+
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+
+		-- stubbed type info
+		assert.are_same({ ["F-16C"] = 2, },
+				agent:getDescKey("unitTypeCnt"))
+		assert.is_equal(200, agent:getDescKey("cruisespeed"))
+		assert.is_equal(500, agent:getDescKey("reservefuel"))
+		assert.is_equal(0.85, agent:getDescKey("refuelpct"))
+
+		-- default AI options applied to the group controller
+		assert.is_equal(15, #grp._ctrl.options)
+		assert.is_equal(AI.Option.Air.id.ROE,
+				grp._ctrl.options[4].id)
+
+		-- world state seeded from the live units
+		assert.is_true(agent:WS():get(WS.ID.INAIR).value)
+		assert.is_equal(WS.HEALTH.OPERATIONAL,
+				agent:WS():get(WS.ID.HEALTH).value)
+
+		-- facts seeded
+		local fuel = agent:getFact(Fact.KEYS.FUEL)
+		assert.is_true(fuel:isa(ValueFact))
+		assert.is_equal(0.6, fuel.value.value)
+
+		local bingo = agent:getFact(Fact.KEYS.BINGO)
+		assert.is_true(bingo:isa(ValueFact))
+		-- 10km to the nearest homebase then 10km hop to the
+		-- second; bingomass = 500 + 0.8*2*(20000/200) = 660
+		assert.is_equal(660/3000, bingo.value.value)
+
+		assert.is_true(agent:hasFact(utils.is_homebase_fact))
+	end)
+
+	it("seeds INAIR false for a grounded spawn", function()
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { fuel = 0.8, inair = false, }),
+			mkunit("u2", { fuel = 0.6, inair = true, }),
+		})
+		groups_byname["alpha"] = grp
+
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+
+		assert.is_false(agent:WS():get(WS.ID.INAIR).value)
+		assert.is_equal(WS.HEALTH.OPERATIONAL,
+				agent:WS():get(WS.ID.HEALTH).value)
+	end)
+
+	it("refreshes facts on cadence without touching world state",
+	function()
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { fuel = 0.8, inair = true,
+				       life = 100, life0 = 100, }),
+			mkunit("u2", { fuel = 0.6, inair = true,
+				       life = 100, life0 = 100, }),
+		})
+		groups_byname["alpha"] = grp
+
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+		local sensor = agent._sensors[1]
+		assert.is_true(sensor:isa(dsensors.Aircraft))
+
+		-- fuel burned between updates; the timer has not expired
+		-- so no fact refresh happens
+		grp._units[1]._fuel = 0.2
+		grp._units[2]._fuel = 0.1
+		dcsem.setTime(100)
+		assert.is_false(sensor:update())
+		assert.is_equal(0.6, agent:getFact(Fact.KEYS.FUEL).value.value)
+
+		-- first expiry (300s): the fuel fact refreshes; sensors
+		-- write no world state at runtime, so the setup-seeded
+		-- INAIR symbol is untouched
+		dcsem.setTime(300)
+		assert.is_true(sensor:update())
+		assert.is_equal(0.1, agent:getFact(Fact.KEYS.FUEL).value.value)
+		assert.is_true(agent:WS():get(WS.ID.INAIR).value)
+		assert.is_equal(WS.HEALTH.OPERATIONAL,
+				agent:WS():get(WS.ID.HEALTH).value)
+
+		-- second expiry (600s): the modulo-2 counter trips the
+		-- bingo/homebase pass; the bingo fact is rebuilt. A unit
+		-- landing is runtime Action territory: the sensor must
+		-- not publish it even across a full expiry cycle
+		local bingo0 = agent:getFact(Fact.KEYS.BINGO)
+		grp._units[2]._inair = false
+		grp._units[2]._life = 50
+		dcsem.setTime(600)
+		assert.is_true(sensor:update())
+		assert.is_true(agent:WS():get(WS.ID.INAIR).value)
+		assert.is_equal(WS.HEALTH.OPERATIONAL,
+				agent:WS():get(WS.ID.HEALTH).value)
+		assert.are_not_equal(bingo0, agent:getFact(Fact.KEYS.BINGO))
+	end)
+
+	it("notifies the bus when all units die", function()
+		local sinks = {}
+		dcsem.setEventSinks(sinks)
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { inair = true, }),
+			mkunit("u2", { inair = true, }),
+		})
+		groups_byname["alpha"] = grp
+
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+		local sensor = agent._sensors[1]
+
+		-- one unit dies: the group still has a live unit so it
+		-- is not pruned and the agent stays operational
+		grp._units[1]._life = 0
+		dcsem.setTime(300)
+		sensor:update()
+		assert.is_equal(WS.HEALTH.OPERATIONAL,
+				agent:WS():get(WS.ID.HEALTH).value)
+		assert.is_equal(0, #sinks)
+
+		-- all units dead: the group has no live units, is pruned
+		-- from the tracked set, and the emptied set concludes
+		-- agent death with the bus notification
+		grp._units[2]._life = 0
+		dcsem.setTime(600)
+		sensor:update()
+		assert.is_true(agent:isDead())
+		assert.is_equal(1, #sinks)
+		assert.is_equal(event.ID.DCT_EVENT_DEAD, sinks[1].id)
+		assert.is_equal(agent, sinks[1].initiator)
+		dcsem.setEventSinks({})
+	end)
+
+	it("excludes dead units from the fuel fact and INAIR seed",
+	function()
+		local grp = mkgroup("alpha", 2, {
+			-- live unit; lowest fuel among the live units
+			mkunit("u1", { fuel = 0.9, inair = true, }),
+			-- dead: life below 1 means dying, treated as dead
+			mkunit("u2", { fuel = 0.0, inair = false,
+				       life = 0, }),
+			-- dying in the process of dying
+			mkunit("u3", { fuel = 0.1, inair = false,
+				       life = 0.5, }),
+			-- gone: no longer exists in DCS
+			mkunit("u4", { fuel = 0.2, inair = false,
+				       exist = false, }),
+		})
+		groups_byname["alpha"] = grp
+
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+
+		assert.is_equal(0.9,
+			agent:getFact(Fact.KEYS.FUEL).value.value)
+		-- the INAIR seed considers live units only: the grounded
+		-- dead/dying/gone units must not drag it false
+		assert.is_true(agent:WS():get(WS.ID.INAIR).value)
+	end)
+
+	it("writes no world state at runtime, facts only", function()
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { fuel = 0.9, inair = true, }),
+			mkunit("u2", { fuel = 0.8, inair = true, }),
+		})
+		groups_byname["alpha"] = grp
+
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+		local sensor = agent._sensors[1]
+		assert.is_true(agent:WS():get(WS.ID.INAIR).value)
+
+		-- a unit lands: runtime INAIR maintenance belongs to the
+		-- InAir action's event handlers, so the sensor expiry
+		-- must leave the symbol alone and refresh only facts
+		grp._units[1]._inair = false
+		grp._units[1]._fuel = 0.7
+		dcsem.setTime(300)
+		sensor:update()
+		assert.is_true(agent:WS():get(WS.ID.INAIR).value)
+		assert.is_equal(0.7,
+			agent:getFact(Fact.KEYS.FUEL).value.value)
+	end)
+
+	it("prunes dead groups from the tracked set", function()
+		local grpA = mkgroup("alpha", 2, {
+			mkunit("a1", { fuel = 0.0, inair = true, }),
+		})
+		local grpB = mkgroup("bravo", 2, {
+			mkunit("b1", { fuel = 0.7, inair = true, }),
+			mkunit("b2", { fuel = 0.5, inair = false, }),
+		})
+		groups_byname["alpha"] = grpA
+		groups_byname["bravo"] = grpB
+
+		dcsem.setTime(0)
+		local agent = Agent.fromGroup(grpA)
+		agent:addGroup(grpB)
+		agent:addSensor("Aircraft")
+		agent:setup()
+
+		-- setup seeds facts over the live units of both groups
+		assert.is_equal(0.0,
+			agent:getFact(Fact.KEYS.FUEL).value.value)
+
+		-- after expiry the dead group is pruned; the live group
+		-- remains and solely drives the fuel fact now
+		grpA._units[1]._life = 0
+		dcsem.setTime(300)
+		local sensor = agent._sensors[1]
+		sensor:update()
+		assert.is_nil(agent:getDescKey("groups")["alpha"])
+		assert.is_true(agent:getDescKey("groups")["bravo"])
+		assert.is_equal(WS.HEALTH.OPERATIONAL,
+				agent:WS():get(WS.ID.HEALTH).value)
+		assert.is_equal(0.5,
+			agent:getFact(Fact.KEYS.FUEL).value.value)
+	end)
+end)

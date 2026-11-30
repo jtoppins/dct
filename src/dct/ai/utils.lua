@@ -9,6 +9,15 @@ local NodeFact = require("dct.objects.NodeFact")
 
 local utils = {}
 
+--- A unit is live when it exists and its life is 1 or greater; a life
+-- below 1 means the unit is in the process of dying and is treated as
+-- dead.
+-- @param unit DCS Unit object instance
+-- @return boolean, true when the unit is live
+function utils.is_unit_live(unit)
+	return unit ~= nil and unit:isExist() and unit:getLife() >= 1
+end
+
 --- Compare two facts' confidence levels and return the fact with the
 -- highest confidence.
 -- @param factA first fact to compare

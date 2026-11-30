@@ -63,9 +63,10 @@ starting work:
   before reporting the change as done.
 - Treat pre-existing gate failures as out of scope unless explicitly
   approved; report them before broadening the diff.
-- When porting from the attic branch, treat attic behavior as design
-  intent: confirm with the author before "fixing" it; record agreed
-  deviations in the plan.
+- When porting from the attic branch, treat attic code as scaffolding,
+  not design intent: port its structure, APIs, and patterns, verify its
+  logic independently, and fix bugs found, recording the fixes; do not
+  preserve attic behavior as design intent.
 - If no session task-list tool is available, state a brief written plan
   with verifiable checks instead of implying tracker updates.
 - On multi-session feature work, write the approved plan and its
