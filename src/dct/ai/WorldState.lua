@@ -14,6 +14,7 @@ WorldState.ID = {
 	["INAIR"]          = "inAir",          -- <bool>
 	["ROE"]            = "roe",            -- <enum> AI.Option.Air.val.ROE.*
 	["HEALTH"]         = "health",         -- <enum> WS.Health
+	["ATNODE"]         = "atNode",         -- <node fact>
 	["ATNODETYPE"]     = "atNodeType",     -- <enum>
 	["STANCE"]         = "stance",         -- <enum>
 	["REACTEDTOEVENT"] = "reactedToEvent", -- <event-id>
@@ -56,6 +57,8 @@ function WorldState.createAll()
 			val = WorldState.HEALTH.OPERATIONAL
 		elseif v == WorldState.ID.ROE then
 			val = -1
+		elseif v == WorldState.ID.ATNODE then
+			val = NodeFact.TYPES.INVALID
 		elseif v == WorldState.ID.ATNODETYPE then
 			val = NodeFact.TYPES.INVALID
 		end

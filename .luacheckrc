@@ -72,6 +72,7 @@ files["tests/*"] = {
 
 		-- Override DCS
 		"Unit",
+		"Airbase",
 		"io",
 		"StaticObject",
 		"Group",
