@@ -42,6 +42,8 @@ function Sensor:__init(agent, order)
 end
 
 --- Does any setup needed, called to finalize an Agent's construction.
+-- Sensors that manage a DCS object composition seed the Agent's world
+-- state symbols they own in this method.
 -- Also, is called when unmarshalling an Agent object.
 function Sensor:setup()
 end

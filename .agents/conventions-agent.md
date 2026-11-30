@@ -19,6 +19,19 @@ Context for any session or subagent designing `dct.ai` components
   (`src/dct/ai/sensors.lua`, `actions.lua`, `goals.lua`) auto-register
   built-ins at load time and export a `register()` hook so tests can
   re-arm after `Registry.reset()`.
+- Sensors own world state initialization: the Agent's `_ws` starts at
+  `WorldState.createAll()` defaults and each composition sensor seeds
+  the WS symbols it manages in its `setup()` hook
+  (`AircraftSensor`, `SurfaceGroupSensor`, `FacilitySensor` are the
+  planned compositions). `Agent:setup()` seeds no WS itself. Agreed
+  semantics for the group-composition sensor: `INAIR` is true only when
+  all alive units are in air (mixed state -> false at construction);
+  `HEALTH` is `DEAD` (no alive units), `DAMAGED` (any alive unit with
+  `getLife() < getLife0()`), else `OPERATIONAL`; groups reporting zero
+  units keep the defaults.
+- The tracked group set is frozen by `Agent:setup()`: `addGroup`
+  asserts after setup, mirroring the component lock. `removeGroup`
+  stays available for dead-group bookkeeping.
 
 ## Porting from the attic branch
 

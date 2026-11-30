@@ -111,6 +111,20 @@ describe("Agent group management", function()
 		assert.are.same({ g2 = true, }, agent:getDescKey("groups"))
 	end)
 
+	it("freezes the tracked group set after setup", function()
+		local agent = Agent("test", 2)
+		agent:addGroup(mkgroup("g1", 2))
+		agent:setup()
+
+		-- removal is bookkeeping, still allowed after setup
+		agent:removeGroup("g1")
+		assert.is_nil(agent:getDescKey("groups")["g1"])
+
+		assert.has_error(function()
+			agent:addGroup(mkgroup("g2", 2))
+		end)
+	end)
+
 	it("iterates groups resolving names fresh in sorted order", function()
 		local agent = Agent("test", 2)
 		local grp2 = mkgroup("g2", 2)

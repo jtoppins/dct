@@ -188,10 +188,13 @@ end
 
 --- Add a DCS group to the Agent. Only the group's name is stored, as a
 -- key of the Agent's description table; the live reference is resolved
--- fresh at use time. Adding an already tracked group is a no-op.
+-- fresh at use time. Adding an already tracked group is a no-op. The
+-- tracked group set is frozen by @{Agent:setup}; adding a group after
+-- construction is finalized is an error.
 -- @param grp DCS group object instance
 -- @return none
 function Agent:addGroup(grp)
+	assert(not self._setup, "cannot add groups after setup")
 	local groups = self:getDescKey("groups")
 	if groups == nil then
 		groups = {}
@@ -264,7 +267,10 @@ end
 --- Finalize the Agent by building its components and planning graph.
 -- All components must be added before this method is called. Components
 -- whose `appliesTo` function rejects the Agent's description are skipped.
--- Goal components are stored in the Agent's memory as GoalFacts.
+-- Goal components are stored in the Agent's memory as GoalFacts. This
+-- call also freezes the Agent's tracked group set; Sensors seed the
+-- Agent's world state from the DCS objects they manage in their
+-- `setup()` hooks.
 function Agent:setup()
 	assert(not self._setup, "Agent already setup")
 
