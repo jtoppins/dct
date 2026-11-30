@@ -25,6 +25,10 @@ Loaded via the pointers in AGENTS.md.
   names).
 - Prefer existing `dcsext.table` helpers (`foreachCall`, `shallowCopy`) over
   local reimplementations.
+- For collections where membership is the point (group names, registries),
+  store names as **keys**: uniqueness by construction, O(1) removal, and no
+  scan guards. Traverse with `tableutil.iterators.sortedPairs` when order
+  must be stable and name-sorted.
 - Treat `../lua-libs/src/dcsext/` as the source of truth for helper
   signatures.
 
@@ -41,3 +45,9 @@ Loaded via the pointers in AGENTS.md.
 - `make tests` installs `tests/extern/Scripts/dcsext` from the pinned zip.
 - dcsext v12 module paths are lowercase (`dcsext.containers.goap`, not
   `GOAP`).
+- busted has no `assert.has_no_errors`; call the code directly instead —
+  an uncaught error fails the test anyway.
+- Overriding a DCS global in tests (e.g. `Group.getByName`): save the
+  original in `before_each` and restore it in `after_each`, and whitelist
+  both the DCS global and `after_each` in `.luacheckrc`
+  `files["tests/*"]` `globals` in the same change.

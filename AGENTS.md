@@ -40,6 +40,7 @@ starting work:
 |------|------------|
 | Editing Lua sources or tests | `.agents/conventions-lua.md` |
 | Writing or editing LDoc comments | `.agents/conventions-ldoc.md` |
+| Designing sensors/actions/goals or porting from attic | `.agents/conventions-agent.md` |
 | Coordinating parallel doc fan-outs | `.agents/docs-workflow.md` |
 
 ## Workflow
@@ -62,6 +63,9 @@ starting work:
   before reporting the change as done.
 - Treat pre-existing gate failures as out of scope unless explicitly
   approved; report them before broadening the diff.
+- When porting from the attic branch, treat attic behavior as design
+  intent: confirm with the author before "fixing" it; record agreed
+  deviations in the plan.
 - If no session task-list tool is available, state a brief written plan
   with verifiable checks instead of implying tracker updates.
 - Treat untracked files and staged WIP as user work: leave them untouched
