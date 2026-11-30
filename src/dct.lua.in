@@ -18,6 +18,7 @@ local libs = {
 
 	-- Submodules
 	ai         = require(pkgname..".ai"),
+	event      = require(pkgname..".event"),
 	interfaces = require(pkgname..".interfaces"),
 	objects    = require(pkgname..".objects"),
 	systems    = require(pkgname..".systems"),
