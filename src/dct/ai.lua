@@ -8,6 +8,10 @@
 local pkgname = "dct.ai"
 local _t = {}
 
+--- Agent class for controlling AI unit groups.
+-- @see dct.ai.Agent
+_t.Agent    = require(pkgname..".Agent")
+
 --- WorldState class for representing states.
 -- @see dct.ai.WorldState
 _t.WorldState = require(pkgname..".WorldState")

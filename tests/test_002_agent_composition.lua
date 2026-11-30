@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: LGPL-3.0
+
+require("dcsext")
+require("dct")
+
+local class = require("dcsext.class")
+local Agent = require("dct.ai.Agent")
+local Registry = require("dct.ai.Registry")
+local WS = require("dct.ai.WorldState")
+local Action = require("dct.interfaces.Action")
+local Goal = require("dct.interfaces.Goal")
+local Sensor = require("dct.interfaces.Sensor")
+
+local TestSensor = class("TestSensor", Sensor)
+function TestSensor:__init(agent, order)
+	Sensor.__init(self, agent, order)
+	self.setupcount = 0
+end
+
+function TestSensor:setup()
+	self.setupcount = self.setupcount + 1
+end
+
+local TestAction = class("TestAction", Action)
+function TestAction:__init(agent)
+	Action.__init(self, agent, 1, {}, {})
+end
+
+local TestGoal = class("TestGoal", Goal)
+function TestGoal:__init()
+	Goal.__init(self, WS(), 1)
+end
+
+local function newagent(attributes)
+	local agent = Agent("test-agent", 1)
+	agent.desc = { attributes = attributes or {} }
+	return agent
+end
+
+describe("Agent composition", function()
+	local warnings
+
+	before_each(function()
+		Registry.reset()
+		warnings = {}
+		dcsem.setLogSinks({ warning = warnings })
+	end)
+
+	it("resolves registered names and direct factories", function()
+		Registry.register(Registry.KIND.SENSOR, {
+			name = "LateSensor",
+			factory = function(agent) return TestSensor(agent, 20) end,
+		})
+
+		local agent = newagent()
+		agent:addSensor(function(a) return TestSensor(a, 5) end)
+		agent:addSensor("LateSensor")
+		agent:setup()
+
+		assert.are.equal(2, #agent._sensors)
+		assert.are.equal(5, agent._sensors[1].order)
+		assert.are.equal(20, agent._sensors[2].order)
+		assert.are.equal(1, agent._sensors[1].setupcount)
+		assert.are.equal(1, agent._sensors[2].setupcount)
+		assert.is_not_nil(agent:graph())
+	end)
+
+	it("skips components that do not apply and logs a warning", function()
+		Registry.register(Registry.KIND.ACTION, {
+			name = "RefuelAction",
+			factory = TestAction,
+			appliesTo = function(desc)
+				return desc.attributes.Refuelable == true
+			end,
+		})
+
+		local agent = newagent()
+		agent:addAction("RefuelAction")
+		agent:setup()
+
+		assert.are.equal(0, #agent._actions)
+		assert.is_not_nil(string.find(warnings[1] or "", "not applicable",
+					       1, true))
+	end)
+
+	it("constructs goals through their own factory", function()
+		Registry.register(Registry.KIND.GOAL, {
+			name = "TestGoal",
+			factory = function() return TestGoal() end,
+		})
+
+		local agent = newagent()
+		agent:addGoal("TestGoal")
+		agent:setup()
+
+		assert.are.equal(1, #agent._goals)
+		assert.is_true(agent._goals[1]:isa(Goal))
+	end)
+
+	it("handles nil and multiple instances from a factory", function()
+		Registry.register(Registry.KIND.SENSOR, {
+			name = "NoSensor",
+			factory = function() return nil end,
+		})
+
+		local agent = newagent()
+		agent:addSensor("NoSensor")
+		agent:addSensor(function(a)
+			return { TestSensor(a, 2), TestSensor(a, 1) }
+		end)
+		agent:setup()
+
+		assert.are.equal(2, #agent._sensors)
+		assert.are.equal(1, agent._sensors[1].order)
+	end)
+
+	it("rejects unknown specs and late additions", function()
+		local agent = newagent()
+		agent:addSensor("Missing")
+
+		assert.has_error(function() agent:setup() end)
+
+		local ready = newagent()
+		ready:setup()
+		assert.has_error(function() ready:addAction(TestAction) end)
+	end)
+end)

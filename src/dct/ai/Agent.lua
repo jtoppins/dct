@@ -1,0 +1,541 @@
+-- SPDX-License-Identifier: LGPL-3.0
+
+--- Agent interface. Provides a common API for interacting with
+-- underlying DCS groups.
+-- @classmod dct.ai.Agent
+
+local class      = require("dcsext.class")
+local check      = require("dcsext.check")
+local json       = require("dcsext.json")
+local tableutil  = require("dcsext.table")
+local exec      = require("dcsext.ai.exec")
+local EventHandler = require("dcsext.interfaces.EventHandler")
+local Observable = require("dcsext.interfaces.Observable")
+local Memory     = require("dct.interfaces.Memory")
+local Fact       = require("dct.interfaces.Fact")
+local Registry   = require("dct.ai.Registry")
+local AgentLogger= require("dct.ai.AgentLogger")
+local WS         = require("dct.ai.WorldState")
+
+local function goalfacts(fact)
+	if fact.type == Fact.TYPES.GOAL then
+		return true
+	end
+	return false
+end
+
+--- runs exec.execute() on the Unit/Group passed
+local function do_one_obj(obj, tasktbl, push, filter)
+	if obj == nil then
+		return
+	end
+
+	if type(obj.getController) ~= "function" or
+	   obj:getController() == nil then
+		return
+	end
+
+	if type(filter) == "function" and not filter(obj) then
+		return
+	end
+
+	exec.execute(obj:getController(), tasktbl,
+		     push and exec.pushTask or exec.setTask)
+end
+
+local component_kind = {
+	["sensors"] = Registry.KIND.SENSOR,
+	["actions"] = Registry.KIND.ACTION,
+	["goals"]   = Registry.KIND.GOAL,
+}
+
+local function no_filter()
+	return true
+end
+
+local function add_spec(agent, kind, spec)
+	assert(not agent._setup, "cannot add components after setup")
+	assert(type(spec) == "string" or type(spec) == "function" or
+	       type(spec) == "table", "invalid component spec")
+	table.insert(agent._specs[kind], spec)
+end
+
+--- Resolve a component spec and construct its instance.
+--
+-- @param agent the Agent being composed
+-- @param kind component kind from `Registry.KIND`
+-- @param spec a registered name or a factory
+-- @return a component instance, a list of instances, or nil if skipped
+local function build_component(agent, kind, spec)
+	local entry
+
+	if type(spec) == "string" then
+		entry = Registry.resolve(kind, spec)
+		assert(entry ~= nil, "unknown "..kind..": "..spec)
+	else
+		entry = { factory = spec }
+	end
+
+	if entry.appliesTo ~= nil and
+	   not entry.appliesTo(agent:getDesc()) then
+		agent._logger:warn("skipping %s %s: not applicable",
+				   kind, entry.name or tostring(spec))
+		return nil
+	end
+
+	local obj = entry.factory(agent)
+	if obj == nil then
+		agent._logger:debug("skipping %s %s: no instance",
+				    kind, entry.name or tostring(spec))
+	end
+	return obj
+end
+
+local function append_components(list, obj)
+	if obj == nil then
+		return
+	end
+	assert(type(obj) == "table", "component factory must return a table")
+	if obj[1] ~= nil then
+		for _, component in ipairs(obj) do
+			table.insert(list, component)
+		end
+	else
+		table.insert(list, obj)
+	end
+end
+
+--- Agent interface. Provides a common API for interacting with
+-- underlying DCS groups.
+--
+-- Fields that must be set by the constructing object:
+-- @field type [int] asset type
+-- @field owner [int] coalition that owns the asset
+-- @field name [string] name of the agent, must be globally unique
+-- @field desc [table] dumping ground for invariant attributes related
+--     to the Agent.
+--     Key items are:
+--     * groups - a table keyed by DCS group name associated with this
+--         Agent; live group references are resolved fresh via
+--         Group.getByName at use time and are never stored
+--     * attributes - table of DCS attributes the tracked objects have
+-- @field goals list of goals the agent has available to it
+-- @field actions list of actions the agent has available to it
+-- @field sensors list of sensors the agent uses
+--
+-- Fields touched by sensors:
+-- @field memory [table] list of facts the Agent knows about
+--
+-- Other fields typically managed internally:
+-- @field _ws current world state for the agent
+-- @field _spawned [bool] have the DCS objects associated with this been
+--     spawned
+-- @field _plangraph graph of actions the agent can use, is configured in
+--     the setup() method.
+local Agent = class("Agent", Memory, Observable, EventHandler)
+
+function Agent.__mt.__tostring(agent)
+	return string.format("N:%s, P:%s", agent.name,
+			     tostring(agent:getPlan()))
+end
+
+--- Constructor.
+function Agent:__init(name, owner, debug)
+	Observable.__init(self, AgentLogger(self, debug))
+	EventHandler.__init(self)
+	Memory.__init(self)
+	self.name       = name or "unknown"
+	self.owner      = owner or coalition.side.NEUTRAL
+	self.desc       = {}
+
+	self._sensors   = {}
+	self._actions   = {}
+	self._goals     = {}
+	self._specs     = {
+		["sensors"] = {},
+		["actions"] = {},
+		["goals"]   = {},
+	}
+	self._setup     = false
+	self._factcntr  = 1
+	self._ws        = WS.createAll()
+	self._spawned   = false
+	self._plan      = nil
+	self._intel     = 0
+
+	if debug == true then
+		self:setDescKey("debug", 120)
+	end
+end
+
+--- Create an Agent object from a DCS group instance. The group's name
+-- is recorded in the Agent's description table; the live group reference
+-- is not kept.
+-- @param grp DCS group object instance
+-- @param debug enable debug logging for the new Agent
+-- @return a new Agent instance or nil if grp is nil
+function Agent.fromGroup(grp, debug)
+	if grp == nil then
+		return nil
+	end
+
+	local agent = Agent(grp:getName(), grp:getCoalition(), debug)
+	agent:addGroup(grp)
+	agent._spawned = true
+	return agent
+end
+
+--- Add a DCS group to the Agent. Only the group's name is stored, as a
+-- key of the Agent's description table; the live reference is resolved
+-- fresh at use time. Adding an already tracked group is a no-op.
+-- @param grp DCS group object instance
+-- @return none
+function Agent:addGroup(grp)
+	local groups = self:getDescKey("groups")
+	if groups == nil then
+		groups = {}
+		self:setDescKey("groups", groups)
+	end
+	groups[grp:getName()] = true
+end
+
+--- Remove a DCS group from the Agent by name. Unknown names are ignored.
+-- @param name name of the DCS group to remove
+-- @return none
+function Agent:removeGroup(name)
+	local groups = self:getDescKey("groups")
+	if groups ~= nil then
+		groups[name] = nil
+	end
+end
+
+--- Format a string that contains detailed info about the Agent and its
+-- attributes.
+function Agent:printDetail()
+	local str = tostring(self)
+
+	str = str..string.format("\ndesc: %s",
+				 json:encode_pretty(self.desc))
+	for _, lst in ipairs({"sensors", "actions", "goals",}) do
+		str = str..string.format("\n%s: {", lst)
+		for _, obj in ipairs(self["_"..lst]) do
+			str = str..string.format("\n\t%s", obj.__clsname)
+		end
+		str = str..string.format("\n}")
+	end
+	return str
+end
+
+--- Destroys the Agent without emitting a death event to listeners.
+-- The DCS objects associated with the Agent are left untouched; only
+-- the Agent's internal state is torn down.
+function Agent:destroy()
+	self:setHealth(WS.HEALTH.DEAD, false)
+	self:setPlan(nil)
+	self._goals = {}
+	self._actions = {}
+	self._sensors = {}
+end
+
+--- Add a Sensor to be built by @{Agent:setup}.
+-- @param spec a registered Sensor name or a factory
+function Agent:addSensor(spec)
+	add_spec(self, "sensors", spec)
+end
+
+--- Add an Action to be built by @{Agent:setup}.
+-- @param spec a registered Action name or a factory
+function Agent:addAction(spec)
+	add_spec(self, "actions", spec)
+end
+
+--- Add a Goal to be built by @{Agent:setup}.
+-- @param spec a registered Goal name or a factory
+function Agent:addGoal(spec)
+	add_spec(self, "goals", spec)
+end
+
+--- Finalize the Agent by building its components and planning graph.
+-- All components must be added before this method is called. Components
+-- whose `appliesTo` function rejects the Agent's description are skipped.
+function Agent:setup()
+	assert(not self._setup, "Agent already setup")
+
+	for _, name in ipairs({"sensors", "actions", "goals"}) do
+		local list = self["_"..name]
+		local kind = component_kind[name]
+
+		for _, spec in ipairs(self._specs[name]) do
+			append_components(list, build_component(self, kind, spec))
+		end
+	end
+	table.sort(self._sensors)
+	table.sort(self._actions)
+	tableutil.foreachCall(self._sensors, ipairs, "setup")
+	self._plangraph = WS.Graph(self, self._actions)
+	self._setup = true
+	self._specs = nil
+end
+
+--- get the world state of the Agent
+--
+-- @return WorldState object
+function Agent:WS()
+	return self._ws
+end
+
+--- get the Action graph for the Agent
+--
+-- @return worldstate.Graph
+function Agent:graph()
+	return self._plangraph
+end
+
+--- get the list of Goals the Agent wants to achieve, it includes
+-- the current goal desired by the assigned Mission as well.
+--
+-- @return list of worldstate.Goal objects
+function Agent:goals()
+	local goals = tableutil.shallowCopy(self._goals)
+
+	for _, fact in self:iterateFacts(goalfacts) do
+		table.insert(goals, fact.goal)
+	end
+	return goals
+end
+
+--- Trigger the Agent to replan, set the idle state to false as
+-- we are doing something.
+function Agent:replan()
+	self:WS():get(WS.ID.IDLE).value = false
+	self:setPlan(nil)
+	tableutil.foreachCall(self._sensors, ipairs, "onReplan")
+end
+
+--- Set the current plan the Agent needs to execute.
+--
+-- @param plan the plan to execute.
+function Agent:setPlan(plan)
+	self._plan = plan
+end
+
+--- Get the plan the agent is currently attempting to execute.
+--
+-- @return worldstate.Plan
+function Agent:getPlan()
+	return self._plan
+end
+
+--- Get access to the Agent's description table.
+function Agent:getDesc()
+	return self.desc
+end
+
+--- Get the Agent's name.
+-- @return the name of the Agent
+function Agent:getName()
+	return self.name
+end
+
+--- Get the coalition that owns the Agent.
+-- @return the owner (coalition) of the Agent
+function Agent:getOwner()
+	return self.owner
+end
+
+--- Get the entry defined by key in the description table for this Agent.
+--
+-- @return value in the Agent's desc table
+function Agent:getDescKey(key)
+	return self.desc[key]
+end
+
+--- Set a description table entry in the Agent's entry. This key will be
+-- persisted.
+function Agent:setDescKey(key, val)
+	self.desc[key] = val
+end
+
+--- Is the Agent considered dead yet?
+-- @return boolean
+function Agent:isDead()
+	return self:WS():get(WS.ID.HEALTH).value == WS.HEALTH.DEAD
+end
+
+--- Sets the health state of the Agent.
+-- Will call any Sensor objects that define an `onHealthChange` function
+-- providing the previous and current health states.
+--
+-- @return none
+function Agent:setHealth(val, donotify)
+	check.tblkey(val, WS.HEALTH, "WS.HEALTH")
+	if donotify == nil then
+		donotify = true
+	end
+	local prev = self:WS():get(WS.ID.HEALTH).value
+
+	self:WS():get(WS.ID.HEALTH).value = val
+
+	if prev ~= val then
+		tableutil.foreachCall(self._sensors, ipairs, "onHealthChange",
+			prev, val)
+		if donotify and val == WS.HEALTH.DEAD then
+			self._logger:debug("notifying asset death for "..
+					   self.name)
+			self:notify(dct.event.build.dead(self))
+		end
+	end
+end
+
+--- Handle events sent to the Agent
+function Agent:onEvent(event)
+	tableutil.foreachCall(self._sensors, ipairs, "onEvent", event)
+	local plan = self:getPlan()
+	if plan ~= nil then
+		local curaction = plan:getAction()
+		if curaction ~= nil then
+			curaction:onEvent(event)
+		end
+	end
+end
+
+--- Update function is run periodically.
+function Agent:update()
+	if not self:isSpawned() or self:isDead() then
+		return
+	end
+
+	for _, sensor in ipairs(self._sensors) do
+		if type(sensor.update) == "function" and
+		   sensor:update() then
+			break
+		end
+	end
+
+	if self:getPlan() ~= nil then
+		self:getPlan():execute(self)
+	end
+end
+
+--- Have the DCS objects associated with this asset been spawned?
+-- @return true if DCS objects spawned
+function Agent:isSpawned()
+	return self._spawned
+end
+
+--- Like DCS Unit.hasAttribute, returns true if attr is contained by
+-- any DCS object tracked by the agent.
+--
+-- @param attr the attribute to test for
+-- @return bool, true the attribute exists
+function Agent:hasAttribute(attr)
+	local attrs = self:getDescKey("attributes")
+	if attrs == nil or next(attrs) == nil then
+		return false
+	end
+	return attrs[attr] ~= nil
+end
+
+--- Iterate over DCS groups associated with this agent. Group names are
+-- resolved fresh on each iteration in stable, name-sorted order; names
+-- that no longer resolve to a live DCS group are silently skipped.
+--
+-- @param filter a function of the form, <bool> func(obj), used to filter
+--   groups returned by the iterator, filter must return true to include
+--   the group in the iteration.
+-- @return an iterator to be used in a for loop
+function Agent:iterateGroups(filter)
+	filter = filter or no_filter
+	local sorted = tableutil.iterators.sortedPairs(
+		self:getDescKey("groups") or {})
+	local function fnext()
+		while true do
+			local name = sorted()
+			if name == nil then
+				return nil
+			end
+			local grp = Group.getByName(name)
+			if grp ~= nil and filter(grp) then
+				return name, grp
+			end
+		end
+	end
+	return fnext, nil, nil
+end
+
+--- Iterate over DCS units associated with this agent. The units of each
+-- live group are gathered fresh on each call; groups that no longer
+-- resolve are silently skipped.
+--
+-- @param filter a function of the form, <bool> func(obj), used to filter
+--   units returned by the iterator, filter must return true to include
+--   the unit in the iteration.
+-- @return an iterator to be used in a for loop
+function Agent:iterateUnits(filter)
+	filter = filter or no_filter
+	local units = {}
+	local function fnext(state, index)
+		local idx = index
+		local unit
+		repeat
+			idx, unit = next(state, idx)
+			if unit == nil then
+				return nil
+			end
+		until(filter(unit))
+		return idx, unit
+	end
+
+	for _, grp in self:iterateGroups() do
+		for _, unit in ipairs(grp:getUnits() or {}) do
+			table.insert(units, unit)
+		end
+	end
+	return fnext, units, nil
+end
+
+--- Use the Controller object and for each DCS group apply tasktbl
+-- to the group. If a group no longer exists it will be silently
+-- skipped.
+--
+-- @param tasktbl list of tasks needing to be passed to the Controller
+-- @param push bool, when true will push additional tasks instead of
+--  overwriting.
+-- @param filter a filter function of the form <bool> func(obj) where
+--  obj is a DCS Object, return true for each obj you wish to have the
+--  tasktbl applied.
+function Agent:doTasksForeachGroup(tasktbl, push, filter)
+	if not self:isSpawned() then
+		return
+	end
+
+	self._logger:debug("applying tasktbl to groups: %s",
+		json:encode_pretty(tasktbl))
+	for _, grp in self:iterateGroups() do
+		do_one_obj(grp, tasktbl, push, filter)
+	end
+end
+
+--- Use the Controller object and for each DCS unit apply tasktbl
+-- to the unit. If a unit no longer exists it will be silenty
+-- skipped.
+--
+-- @param tasktbl list of tasks needing to be passed to the Controller
+-- @param push bool, when true will push additional tasks instead of
+--  overwriting.
+-- @param filter a filter function of the form <bool> func(obj) where
+--  obj is a DCS Object, return true for each obj you wish to have to
+--  tasktbl applied.
+function Agent:doTasksForeachUnit(tasktbl, push, filter)
+	if not self:isSpawned() then
+		return
+	end
+
+	self._logger:debug("applying tasktbl to units: %s",
+		json:encode_pretty(tasktbl))
+	for _, unit in self:iterateUnits() do
+		do_one_obj(unit, tasktbl, push, filter)
+	end
+end
+
+return Agent

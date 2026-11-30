@@ -20,6 +20,7 @@ local libs = {
 	ai         = require(pkgname..".ai"),
 	interfaces = require(pkgname..".interfaces"),
 	objects    = require(pkgname..".objects"),
+	systems    = require(pkgname..".systems"),
 }
 
 -- Register the module in the global environment
