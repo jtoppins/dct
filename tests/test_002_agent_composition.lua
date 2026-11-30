@@ -10,6 +10,7 @@ local WS = require("dct.ai.WorldState")
 local Action = require("dct.interfaces.Action")
 local Goal = require("dct.interfaces.Goal")
 local Sensor = require("dct.interfaces.Sensor")
+local GoalFact = require("dct.objects.GoalFact")
 
 local TestSensor = class("TestSensor", Sensor)
 function TestSensor:__init(agent, order)
@@ -93,8 +94,30 @@ describe("Agent composition", function()
 		agent:addGoal("TestGoal")
 		agent:setup()
 
-		assert.are.equal(1, #agent._goals)
-		assert.is_true(agent._goals[1]:isa(Goal))
+		local goals = agent:goals()
+		assert.are.equal(1, #goals)
+		assert.is_true(goals[1]:isa(Goal))
+
+		-- the composed Goal is stored in memory wrapped as a GoalFact
+		local facts = {}
+		for _, fact in agent:iterateFacts() do
+			facts[#facts + 1] = fact
+		end
+		assert.are.equal(1, #facts)
+		assert.is_true(facts[1]:isa(GoalFact))
+		assert.is_true(facts[1].goal == goals[1])
+	end)
+
+	it("accepts runtime goals added as GoalFacts", function()
+		local agent = newagent()
+		agent:setup()
+		assert.are.equal(0, #agent:goals())
+
+		local goal = TestGoal()
+		agent:setFact(nil, GoalFact(goal))
+		local goals = agent:goals()
+		assert.are.equal(1, #goals)
+		assert.is_true(goals[1] == goal)
 	end)
 
 	it("handles nil and multiple instances from a factory", function()

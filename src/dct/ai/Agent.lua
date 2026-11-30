@@ -13,6 +13,7 @@ local EventHandler = require("dcsext.interfaces.EventHandler")
 local Observable = require("dcsext.interfaces.Observable")
 local Memory     = require("dct.interfaces.Memory")
 local Fact       = require("dct.interfaces.Fact")
+local GoalFact   = require("dct.objects.GoalFact")
 local Registry   = require("dct.ai.Registry")
 local AgentLogger= require("dct.ai.AgentLogger")
 local WS         = require("dct.ai.WorldState")
@@ -119,12 +120,13 @@ end
 --         Agent; live group references are resolved fresh via
 --         Group.getByName at use time and are never stored
 --     * attributes - table of DCS attributes the tracked objects have
--- @field goals list of goals the agent has available to it
 -- @field actions list of actions the agent has available to it
 -- @field sensors list of sensors the agent uses
 --
 -- Fields touched by sensors:
--- @field memory [table] list of facts the Agent knows about
+-- @field memory [table] list of facts the Agent knows about; all
+--     Goals the Agent wants to achieve are stored here as GoalFacts
+--     (dct.objects.GoalFact)
 --
 -- Other fields typically managed internally:
 -- @field _ws current world state for the agent
@@ -150,7 +152,6 @@ function Agent:__init(name, owner, debug)
 
 	self._sensors   = {}
 	self._actions   = {}
-	self._goals     = {}
 	self._specs     = {
 		["sensors"] = {},
 		["actions"] = {},
@@ -216,13 +217,18 @@ function Agent:printDetail()
 
 	str = str..string.format("\ndesc: %s",
 				 json:encode_pretty(self.desc))
-	for _, lst in ipairs({"sensors", "actions", "goals",}) do
+	for _, lst in ipairs({"sensors", "actions",}) do
 		str = str..string.format("\n%s: {", lst)
 		for _, obj in ipairs(self["_"..lst]) do
 			str = str..string.format("\n\t%s", obj.__clsname)
 		end
 		str = str..string.format("\n}")
 	end
+	str = str..string.format("\ngoals: {")
+	for _, fact in self:iterateFacts(goalfacts) do
+		str = str..string.format("\n\t%s", fact.goal.__clsname)
+	end
+	str = str..string.format("\n}")
 	return str
 end
 
@@ -232,7 +238,7 @@ end
 function Agent:destroy()
 	self:setHealth(WS.HEALTH.DEAD, false)
 	self:setPlan(nil)
-	self._goals = {}
+	self:deleteAllFacts()
 	self._actions = {}
 	self._sensors = {}
 end
@@ -258,16 +264,26 @@ end
 --- Finalize the Agent by building its components and planning graph.
 -- All components must be added before this method is called. Components
 -- whose `appliesTo` function rejects the Agent's description are skipped.
+-- Goal components are stored in the Agent's memory as GoalFacts.
 function Agent:setup()
 	assert(not self._setup, "Agent already setup")
 
-	for _, name in ipairs({"sensors", "actions", "goals"}) do
+	for _, name in ipairs({"sensors", "actions"}) do
 		local list = self["_"..name]
 		local kind = component_kind[name]
 
 		for _, spec in ipairs(self._specs[name]) do
 			append_components(list, build_component(self, kind, spec))
 		end
+	end
+
+	local kind = component_kind.goals
+	local goals = {}
+	for _, spec in ipairs(self._specs.goals) do
+		append_components(goals, build_component(self, kind, spec))
+	end
+	for _, goal in ipairs(goals) do
+		self:setFact(nil, GoalFact(goal))
 	end
 	table.sort(self._sensors)
 	table.sort(self._actions)
@@ -292,11 +308,13 @@ function Agent:graph()
 end
 
 --- get the list of Goals the Agent wants to achieve, it includes
--- the current goal desired by the assigned Mission as well.
+-- the current goal desired by the assigned Mission as well. All
+-- Goals, whether composed at setup or added at runtime, are stored
+-- in the Agent's memory as GoalFacts.
 --
 -- @return list of worldstate.Goal objects
 function Agent:goals()
-	local goals = tableutil.shallowCopy(self._goals)
+	local goals = {}
 
 	for _, fact in self:iterateFacts(goalfacts) do
 		table.insert(goals, fact.goal)
