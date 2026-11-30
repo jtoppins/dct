@@ -17,6 +17,9 @@ local libs = {
 	_COPYRIGHT   = "Copyright (c) 2019-2022,2024-2026 Jonathan Toppins",
 
 	-- Submodules
+	ai         = require(pkgname..".ai"),
+	interfaces = require(pkgname..".interfaces"),
+	objects    = require(pkgname..".objects"),
 }
 
 -- Register the module in the global environment

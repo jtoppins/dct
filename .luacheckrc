@@ -14,6 +14,9 @@ read_globals = {
 	-- common lua globals
 	"lfs",
 
+	-- DCT specific globals
+	"dct",
+
 	-- DCS specific globals
 	"net",
 	"atmosphere",
@@ -53,6 +56,7 @@ files["tests/*"] = {
 		"test",
 		"pending",
 		"before_each",
+		"after_each",
 		"setup",
 		"teardown",
 		"it",
@@ -63,10 +67,14 @@ files["tests/*"] = {
 		"insulate",
 		"mock",
 
+		-- test environment controls
+		"dcsem",
+
 		-- Override DCS
 		"Unit",
 		"io",
 		"StaticObject",
+		"Group",
 		"env",
 		"coord",
 		"land",
