@@ -51,3 +51,12 @@ Loaded via the pointers in AGENTS.md.
   original in `before_each` and restore it in `after_each`, and whitelist
   both the DCS global and `after_each` in `.luacheckrc`
   `files["tests/*"]` `globals` in the same change.
+- The DCS stub's `world.addEventHandler` is a no-op: inject events by
+  calling the handler's `onEvent(event)` directly, and assert bus
+  notifications via `dcsem.setEventSinks` (the stub records world bus
+  traffic).
+- `dcsem.setTime` drives the `timer` cadence for sensor-expiry tests.
+- `Unit:getPoint`/`Unit:inAir` are stub-absent: monkeypatch
+  `Unit.getByName` to return fake units carrying them, following the
+  same before_each/after_each and `.luacheckrc` pattern as
+  `Group.getByName`.

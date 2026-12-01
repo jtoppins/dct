@@ -68,9 +68,14 @@ starting work:
   deviations in the plan.
 - If no session task-list tool is available, state a brief written plan
   with verifiable checks instead of implying tracker updates.
+- On multi-session feature work, write the approved plan and its
+  deviation ledger to a durable handoff file before implementation
+  begins, so a session restart can resume the work.
 - Treat untracked files and staged WIP as user work: leave them untouched
   and call them out.
-- Feature branches off `master`; PRs merge into `master`.
+- Feature branches off the current working branch; merge back with
+  `--no-ff` and a merge commit documenting the feature as a single unit
+  (the consolidated deviation ledger belongs in that merge message).
 - Tagging `v*` triggers a release build (`make dist` zip attached to the
   GitHub release).
 - `todos.md` holds coding standards and planned modules.

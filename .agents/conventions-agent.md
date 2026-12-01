@@ -40,3 +40,26 @@ Context for any session or subagent designing `dct.ai` components
   recorded in the implementation plan.
 - Verify dcsext v12 signatures against `tests/extern/Scripts/dcsext/`
   before porting an attic call that used the pre-v12 `libs.*` paths.
+
+### Source-of-truth map
+
+The reorganize tip is a mid-refactor WIP snapshot: its own dependencies
+may be missing or stale. Before porting, locate the authoritative copy:
+
+- `dct.ai.tasks` is absent on the tip. The complete copy (with
+  `Waypoint.createLandingTakeoff`) exists only on
+  `attic/dct-2.0-airbase:src/dct/ai/tasks.lua`; the dct-2.0 port maps
+  that API to dcsext instead of porting the module.
+- `libs/{Timer,vector,Logger,utils}` were deleted on the tip (moved to
+  dcsext); use `dcsext.Timer`, `dcsext.vector`, and equivalents.
+- `systems/testagent.lua` is stale WIP: it calls `Agent.fromDCSGroup`,
+  which does not exist on the tip.
+- Known tip ambiguities — surface them as questions, never fix
+  silently: `WS.Facts.factKey.DEPARTURE` is referenced but undefined;
+  `WS.ID.ATNODE` is missing (the attic A2ARefuel goal builds
+  `Property(nil, node)`); HEALTH/STANCE enum values diverge from the
+  current branch (current-branch values stand).
+- Verify a module actually exists on the named branch before planning a
+  port around it (`MoveToNode` exists in no branch or remote; derive
+  missing counterparts from their siblings and confirm with the
+  author).
