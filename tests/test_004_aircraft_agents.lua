@@ -1205,3 +1205,186 @@ describe("dct.ai.actions aircraft", function()
 		end)
 	end)
 end)
+
+describe("dct.ai.goals RTB/A2ARefuel", function()
+	local RTB     = require("dct.ai.goals.RTB")
+	local A2ARefuel = require("dct.ai.goals.A2ARefuel")
+	local NodeFact = require("dct.objects.NodeFact")
+	local vector   = require("dcsext.vector")
+	local dactions = require("dct.ai.actions")
+	local dgoals   = require("dct.ai.goals")
+	local dsensors = require("dct.ai.sensors")
+	local Registry = require("dct.ai.Registry")
+
+	local groups_byname
+	local orig_getbyname
+	local orig_airbases
+	local orig_ab_getbyname
+	local orig_getdescbyname
+
+	before_each(function()
+		Registry.reset()
+		dsensors.register()
+		dactions.register()
+		dgoals.register()
+
+		groups_byname = {}
+		orig_getbyname = Group.getByName
+		Group.getByName = function(name)
+			return groups_byname[name]
+		end
+		orig_airbases = coalition.getAirbases
+		coalition.getAirbases = function(--[[side]])
+			local function mkbase(name, z)
+				return { getName = function()
+						return name end,
+					 getPoint = function()
+						return { x = 0, y = 0, z = z, }
+					 end, }
+			end
+			return { mkbase("near", 10000), }
+		end
+		orig_ab_getbyname = Airbase.getByName
+		Airbase.getByName = function(--[[name]])
+			return { getPoint = function()
+					return { x = 0, y = 0, z = 10000, }
+				 end, }
+		end
+		orig_getdescbyname = Unit.getDescByName
+		Unit.getDescByName = function()
+			return { Kmax = 2, fuelMassMax = 3000, }
+		end
+	end)
+
+	after_each(function()
+		Group.getByName = orig_getbyname
+		coalition.getAirbases = orig_airbases
+		Airbase.getByName = orig_ab_getbyname
+		Unit.getDescByName = orig_getdescbyname
+	end)
+
+	-- manually composed agent: aircraft sensors, actions, and goals
+	local function mkcomposedagent(units)
+		local grp = mkgroup("alpha", 2, units)
+		groups_byname["alpha"] = grp
+		local agent = Agent.fromGroup(grp)
+		agent:addSensor("Aircraft")
+		agent:addSensor("Planning")
+		agent:addAction("Idle")
+		agent:addAction("Takeoff")
+		agent:addAction("Land")
+		agent:addAction("GotoNodeType")
+		agent:addAction("GotoNode")
+		agent:addGoal("Idle")
+		agent:addGoal("RTB")
+		agent:setup()
+		return agent, grp
+	end
+
+	it("plans idle when no homebase is known", function()
+		-- no coalition airbases -> no homebase facts -> the RTB
+		-- plan cannot be found and the idle goal wins
+		coalition.getAirbases = function(--[[side]])
+			return {}
+		end
+
+		dcsem.setTime(0)
+		local agent = mkcomposedagent({
+			mkunit("u1", { inair = true, fuel = 0.9, }),
+			mkunit("u2", { inair = true, fuel = 0.8, }),
+		})
+
+		agent:update()
+		local plan = agent:getPlan()
+		assert.is_not_nil(plan)
+		assert.is_true(plan:getGoal():isa(dgoals.Idle))
+
+		-- rescore past the planning timer: still idle
+		dcsem.setTime(200)
+		agent:update()
+		assert.is_true(agent:getPlan():getGoal():isa(dgoals.Idle))
+	end)
+
+	it("scores RTB relevance from the fuel fact", function()
+		dcsem.setTime(0)
+		local agent, grp = mkcomposedagent({
+			mkunit("u1", { inair = true, fuel = 0.9, }),
+			mkunit("u2", { inair = true, fuel = 0.8, }),
+		})
+		local rtb = RTB()
+
+		-- above 1.4x bingo the goal is disabled, exactly zero:
+		-- there is no relevance floor
+		assert.are.equal(0, rtb:relevance(agent))
+
+		-- burn below bingo; the sensor refreshes the fuel fact
+		-- at its 300s expiry and the goal scores exactly 1
+		grp._units[1]._fuel = 0.05
+		grp._units[2]._fuel = 0.04
+		dcsem.setTime(310)
+		agent:update()
+		assert.are.equal(1, rtb:relevance(agent))
+	end)
+
+	it("holds Idle at high fuel and plans RTB at bingo", function()
+		dcsem.setTime(0)
+		local agent, grp = mkcomposedagent({
+			mkunit("u1", { inair = true, fuel = 0.9, }),
+			mkunit("u2", { inair = true, fuel = 0.8, }),
+		})
+
+		agent:update()
+		assert.is_true(
+			agent:getPlan():getGoal():isa(dgoals.Idle))
+
+		-- the planner's sequence for the RTB goal world state is
+		-- strictly Move (GotoNodeType) then Terminal (Land)
+		local goap = require("dcsext.containers.goap")
+		local _, actions = goap.find_plan(agent:graph(),
+			agent:WS(), RTB():WS(), nil, nil, true)
+		assert.is_equal(2, #actions)
+		assert.is_true(actions[1]:isa(dactions.GotoNodeType))
+		assert.is_true(actions[2]:isa(dactions.Land))
+
+		-- burn the fuel below bingo; the sensor refreshes the
+		-- fuel fact at its 300s expiry and the planning sensor's
+		-- rescore adopts the RTB plan
+		grp._units[1]._fuel = 0.05
+		grp._units[2]._fuel = 0.04
+		dcsem.setTime(310)
+		agent:update()
+		dcsem.setTime(320)
+		agent:update()
+
+		local plan = agent:getPlan()
+		assert.is_not_nil(plan)
+		assert.is_true(plan:getGoal():isa(RTB))
+		-- Plan:execute runs on the adoption tick: the Move
+		-- action completed (destination captured) and the
+		-- Terminal action remains queued
+		assert.is_true(plan.actionq:peekhead():isa(
+			dactions.Land))
+		assert.is_not_nil(agent:getDescKey("destination"))
+	end)
+
+	it("does not register A2ARefuel for composition", function()
+		assert.is_nil(Registry.resolve(Registry.KIND.GOAL,
+					       "A2ARefuel"))
+		-- the class stays exported for direct construction
+		assert.is_not_nil(dgoals.A2ARefuel)
+	end)
+
+	it("constructs the A2ARefuel goal against a tanker node",
+	function()
+		local fact = NodeFact("tanker-1", 1,
+				      NodeFact.TYPES.INVALID)
+		fact.position = vector.Vec3.new(0, 5000, 20000)
+		local goal = A2ARefuel(fact)
+
+		assert.is_equal(fact, goal:WS():get(WS.ID.ATNODE).value)
+		assert.is_true(goal:WS():get(WS.ID.INAIR).value)
+		assert.is_equal(WS.STANCE.REFUELING,
+				goal:WS():get(WS.ID.STANCE).value)
+		assert.is_equal(0.9, goal.weight)
+	end)
+end)
