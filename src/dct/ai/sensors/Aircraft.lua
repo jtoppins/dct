@@ -170,7 +170,7 @@ local function set_homebase_fact(agent)
 
 	local agentpos = vector.Vec3(agent:getPoint())
 	local airbases = {}
-	for _, base in ipairs(coalition.getAirbases(agent.owner)) do
+	for _, base in ipairs(coalition.getAirbases(agent.owner) or {}) do
 		local info = {}
 		info.name = base:getName()
 		info.point = vector.Vec3(base:getPoint())
@@ -199,7 +199,8 @@ end
 -- the stubbed performance data, seeds the fuel, homebase, and bingo
 -- facts the agent's goals read, and seeds the initial INAIR state
 -- (the setup-time WorldState exception). Health is not written: the
--- agent is created OPERATIONAL.
+-- agent is created OPERATIONAL. Groups reporting no live units keep
+-- the world state and fact defaults.
 function Aircraft:setup()
 	seed_typeinfo(self.agent)
 	if next(self.agent:getDescKey("unitTypeCnt")) ~= nil then

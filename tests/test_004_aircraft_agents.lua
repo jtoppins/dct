@@ -35,7 +35,6 @@ local function mkunit(name, opts)
 		name   = name,
 		_fuel  = opts.fuel or 1.0,
 		_inair = opts.inair or false,
-		_alive = opts.alive ~= false,
 		_exist = opts.exist ~= false,
 		_life  = opts.life or 100,
 		_life0 = opts.life0 or 100,
@@ -61,10 +60,6 @@ local function mkunit(name, opts)
 		return u._fuel
 	end
 
-	function u:isAlive()
-		return u._alive
-	end
-
 	function u:isExist()
 		return u._exist
 	end
@@ -83,6 +78,10 @@ local function mkunit(name, opts)
 
 	function u:getDesc()
 		return u._desc
+	end
+
+	function u:getPlayerName()
+		return opts.player or nil
 	end
 	return u
 end
@@ -111,6 +110,14 @@ local function mkgroup(name, owner, units)
 
 	function grp:getController()
 		return grp._ctrl
+	end
+
+	function grp:getCategory()
+		return Group.Category.AIRPLANE
+	end
+
+	function grp:isExist()
+		return true
 	end
 	return grp
 end
@@ -1386,5 +1393,351 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 		assert.is_equal(WS.STANCE.REFUELING,
 				goal:WS():get(WS.ID.STANCE).value)
 		assert.is_equal(0.9, goal.weight)
+	end)
+end)
+
+describe("dct.systems.AgentTracker", function()
+	local AgentTracker = require("dct.systems.AgentTracker")
+	local dactions = require("dct.ai.actions")
+	local dgoals   = require("dct.ai.goals")
+	local dsensors = require("dct.ai.sensors")
+	local Registry = require("dct.ai.Registry")
+
+	local groups_byname
+	local orig_getbyname
+	local orig_airbases
+	local orig_ab_getbyname
+	local orig_getdescbyname
+
+	before_each(function()
+		Registry.reset()
+		dsensors.register()
+		dactions.register()
+		dgoals.register()
+
+		groups_byname = {}
+		orig_getbyname = Group.getByName
+		Group.getByName = function(name)
+			return groups_byname[name]
+		end
+		orig_airbases = coalition.getAirbases
+		coalition.getAirbases = function(--[[side]])
+			return {}
+		end
+		orig_ab_getbyname = Airbase.getByName
+		Airbase.getByName = function(--[[name]])
+			return { getPoint = function()
+					return { x = 0, y = 0, z = 0, }
+				 end, }
+		end
+		orig_getdescbyname = Unit.getDescByName
+		Unit.getDescByName = function()
+			return { Kmax = 2, fuelMassMax = 3000, }
+		end
+	end)
+
+	after_each(function()
+		Group.getByName = orig_getbyname
+		coalition.getAirbases = orig_airbases
+		Airbase.getByName = orig_ab_getbyname
+		Unit.getDescByName = orig_getdescbyname
+	end)
+
+	-- fake unit that routes events to its owning group, as DCS
+	-- units do
+	local function mkgrpunit(name, grp, opts)
+		local u = mkunit(name, opts)
+		function u:getGroup()
+			return grp
+		end
+		return u
+	end
+
+	it("validates airplane/helicopter non-player groups", function()
+		local tracker = AgentTracker(2)
+		local grp = mkgroup("alpha", 2, { mkunit("u1", {}), })
+		groups_byname["alpha"] = grp
+
+		assert.is_true(tracker:isGrpValid(grp))
+
+		grp.getCategory = function()
+			return Group.Category.GROUND
+		end
+		assert.is_false(tracker:isGrpValid(grp))
+
+		grp.getCategory = function()
+			return Group.Category.HELICOPTER
+		end
+		assert.is_true(tracker:isGrpValid(grp))
+
+		-- a destroyed group is rejected without touching its
+		-- units
+		grp.getCategory = function()
+			return Group.Category.AIRPLANE
+		end
+		grp.isExist = function()
+			return false
+		end
+		assert.is_false(tracker:isGrpValid(grp))
+
+		assert.is_false(tracker:isGrpValid(nil))
+	end)
+
+	it("rejects groups with no live units", function()
+		local tracker = AgentTracker(2)
+		local grp = mkgroup("alpha", 2, {
+			-- dead (life 0) and gone (isExist false) units
+			-- do not count
+			mkunit("u1", { life = 0, }),
+			mkunit("u2", { exist = false, }),
+		})
+		groups_byname["alpha"] = grp
+
+		assert.is_false(tracker:isGrpValid(grp))
+
+		-- all units dying (life below 1) is dead by the same
+		-- shared live test
+		local grp2 = mkgroup("bravo", 2, {
+			mkunit("b1", { life = 0.5, }),
+			mkunit("b2", { life = 0.5, }),
+		})
+		groups_byname["bravo"] = grp2
+		assert.is_false(tracker:isGrpValid(grp2))
+
+		-- one survivor is enough
+		grp._units[1]._life = 100
+		assert.is_true(tracker:isGrpValid(grp))
+	end)
+
+	it("composes a full aircraft agent", function()
+		local tracker = AgentTracker(2)
+		local u1 = mkunit("u1", {})
+		local grp = mkgroup("alpha", 2, { u1, })
+		groups_byname["alpha"] = grp
+
+		local agent = tracker:buildAgent(grp)
+		assert.is_true(agent._setup)
+		assert.is_true(agent:hasAttribute("Air"))
+
+		local sensornames = {}
+		for _, s in ipairs(agent._sensors) do
+			sensornames[s.__clsname] = true
+		end
+		assert.is_true(sensornames.Aircraft)
+		assert.is_true(sensornames.Planning)
+
+		local actionnames = {}
+		for _, a in ipairs(agent._actions) do
+			actionnames[a.__clsname] = true
+		end
+		assert.is_true(actionnames.Idle)
+		assert.is_true(actionnames.Takeoff)
+		assert.is_true(actionnames.Land)
+		assert.is_true(actionnames.GotoNodeType)
+		assert.is_true(actionnames.GotoNode)
+		assert.is_nil(actionnames.InAir)
+		assert.is_nil(actionnames.A2ARefuel)
+
+		local goalnames = {}
+		for _, g in ipairs(agent:goals()) do
+			goalnames[g.__clsname] = true
+		end
+		assert.is_true(goalnames.Idle)
+		assert.is_true(goalnames.RTB)
+		assert.is_nil(goalnames.A2ARefuel)
+	end)
+
+	it("composes the A2ARefuel action for refuelable aircraft",
+	function()
+		local tracker = AgentTracker(2)
+		local u1 = mkunit("u1", {})
+		u1._desc.attributes.Refuelable = true
+		local grp = mkgroup("alpha", 2, { u1, })
+		groups_byname["alpha"] = grp
+
+		local agent = tracker:buildAgent(grp)
+		local actionnames = {}
+		for _, a in ipairs(agent._actions) do
+			actionnames[a.__clsname] = true
+		end
+		assert.is_true(actionnames.A2ARefuel)
+	end)
+
+	it("routes DCS events by initiator, target, and place",
+	function()
+		local tracker = AgentTracker(2)
+		local grp = mkgroup("alpha", 2, { mkunit("u1", {}), })
+		groups_byname["alpha"] = grp
+		local agent = tracker:buildAgent(grp)
+		tracker:add(agent)
+
+		local s = spy.on(agent, "onEvent")
+
+		-- initiator routes to the owning group
+		local unit = mkgrpunit("u1", grp, {})
+		tracker:onEvent({ id = world.event.S_EVENT_TAKEOFF,
+				  initiator = unit, })
+		assert.spy(s).was_called(1)
+
+		-- KILL routes both initiator and target
+		local other = mkgrpunit("u2", grp, {})
+		tracker:onEvent({ id = world.event.S_EVENT_KILL,
+				  initiator = unit, target = other, })
+		assert.spy(s).was_called(3)
+
+		-- unknown groups are ignored, but the KILL/HIT target
+		-- still routes to its own group
+		tracker:onEvent({ id = world.event.S_EVENT_HIT,
+				  initiator = mkgrpunit("ghost",
+					mkgroup("ghost", 2), {}),
+				  target = unit, })
+		assert.spy(s).was_called(4)
+	end)
+
+	it("removes agents on DCT death events", function()
+		local tracker = AgentTracker(2)
+		local grp = mkgroup("alpha", 2, { mkunit("u1", {}), })
+		groups_byname["alpha"] = grp
+		local agent = tracker:buildAgent(grp)
+		tracker:add(agent)
+		assert.is_not_nil(tracker._agents["alpha"])
+
+		tracker:onEvent({ id = event.ID.DCT_EVENT_DEAD,
+				  initiator = agent, })
+		assert.is_nil(tracker._agents["alpha"])
+	end)
+
+	it("composes agents from birth events through run", function()
+		local tracker = AgentTracker(2)
+		local u1 = mkgrpunit("u1", nil, { inair = true, })
+		local grp = mkgroup("alpha", 2, { u1, })
+		groups_byname["alpha"] = grp
+		u1.getGroup = function()
+			return grp
+		end
+
+		tracker:onEvent({ id = world.event.S_EVENT_BIRTH,
+				  time = 0,
+				  initiator = u1, })
+		assert.is_nil(tracker._agents["alpha"])
+		assert.is_not_nil(tracker._pending["alpha"])
+
+		-- inside the delay window: still pending
+		tracker:run(1)
+		assert.is_nil(tracker._agents["alpha"])
+		assert.is_not_nil(tracker._pending["alpha"])
+
+		tracker:run(2)
+		assert.is_not_nil(tracker._agents["alpha"])
+		assert.is_nil(tracker._pending["alpha"])
+	end)
+
+	it("honors the birth composition delay", function()
+		local tracker = AgentTracker(2)
+		local u1 = mkgrpunit("u1", nil, { inair = true, })
+		local grp = mkgroup("alpha", 2, { u1, })
+		groups_byname["alpha"] = grp
+		u1.getGroup = function()
+			return grp
+		end
+
+		tracker:onEvent({ id = world.event.S_EVENT_BIRTH,
+				  time = 100,
+				  initiator = u1, })
+
+		tracker:run(101.99)
+		assert.is_nil(tracker._agents["alpha"])
+		assert.is_not_nil(tracker._pending["alpha"])
+
+		tracker:run(102)
+		assert.is_not_nil(tracker._agents["alpha"])
+	end)
+
+	it("discards pending groups with no live units", function()
+		local tracker = AgentTracker(2)
+		local u1 = mkgrpunit("u1", nil, { life = 0, })
+		local grp = mkgroup("alpha", 2, { u1, })
+		groups_byname["alpha"] = grp
+		u1.getGroup = function()
+			return grp
+		end
+
+		tracker:onEvent({ id = world.event.S_EVENT_BIRTH,
+				  time = 0,
+				  initiator = u1, })
+
+		tracker:run(2)
+		assert.is_nil(tracker._agents["alpha"])
+		assert.is_nil(tracker._pending["alpha"])
+	end)
+
+	it("discards pending groups destroyed before composition",
+	function()
+		local tracker = AgentTracker(2)
+		local u1 = mkgrpunit("u1", nil, { inair = true, })
+		local grp = mkgroup("alpha", 2, { u1, })
+		groups_byname["alpha"] = grp
+		u1.getGroup = function()
+			return grp
+		end
+
+		tracker:onEvent({ id = world.event.S_EVENT_BIRTH,
+				  time = 0,
+				  initiator = u1, })
+		grp.isExist = function()
+			return false
+		end
+
+		tracker:run(2)
+		assert.is_nil(tracker._agents["alpha"])
+		assert.is_nil(tracker._pending["alpha"])
+	end)
+
+	it("runs the full birth-to-RTB cycle", function()
+		-- one coalition airbase 10km out for the homebase fact
+		coalition.getAirbases = function(--[[side]])
+			return { { getName = function()
+					return "near" end,
+				  getPoint = function()
+					return { x = 0, y = 0, z = 10000, }
+				  end, }, }
+		end
+		Airbase.getByName = function(--[[name]])
+			return { getPoint = function()
+					return { x = 0, y = 0, z = 10000, }
+				 end, }
+		end
+
+		local tracker = AgentTracker(2)
+		local u1 = mkunit("u1", { inair = true, fuel = 0.9, })
+		local grp = mkgroup("alpha", 2, { u1, })
+		groups_byname["alpha"] = grp
+		u1.getGroup = function()
+			return grp
+		end
+
+		-- reset the clock before composition so the sensors'
+		-- timers start at t=0; the fuel fact must actually
+		-- refresh at the 300s expiry for the RTB transition
+		-- to be real
+		dcsem.setTime(0)
+		tracker:onEvent({ id = world.event.S_EVENT_BIRTH,
+				  time = 0,
+				  initiator = u1, })
+		tracker:run(2)
+		local agent = tracker._agents["alpha"]
+		assert.is_not_nil(agent)
+
+		-- low fuel -> fast-forward -> RTB plan
+		agent:update()
+		u1._fuel = 0.05
+		dcsem.setTime(310)
+		agent:update()
+		dcsem.setTime(320)
+		agent:update()
+
+		local plan = agent:getPlan()
+		assert.is_not_nil(plan)
+		assert.is_true(plan:getGoal():isa(dgoals.RTB))
 	end)
 end)
