@@ -1,7 +1,9 @@
 -- SPDX-License-Identifier: LGPL-3.0
 
 --- Idle action. Keeps the Agent idle and never completes, forcing a
--- replan whenever a higher relevance goal appears.
+-- replan whenever a higher relevance goal appears. Terminal action
+-- category: the planner sequences Start (Takeoff) and Move
+-- (GotoNode/GotoNodeType) ahead of it.
 -- @classmod dct.ai.actions.Idle
 
 local class  = require("dcsext.class")
@@ -16,7 +18,7 @@ local Idle = class("Idle", Action)
 function Idle:__init(agent)
 	Action.__init(self, agent, 1, {}, {
 		goap.Property(WS.ID.IDLE, true),
-	})
+	}, 100)
 end
 
 --- Set the Agent's IDLE world state symbol.

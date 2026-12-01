@@ -4,6 +4,116 @@ require("dcsext")
 require("dct")
 
 local event = require("dct.event")
+
+-- fake DCS controller recording tasks handed to it
+local function mkctrl()
+	local ctrl = {
+		settasks  = {},
+		pushtasks = {},
+		options   = {},
+	}
+
+	function ctrl:setTask(task)
+		ctrl.settasks[#ctrl.settasks + 1] = task
+	end
+
+	function ctrl:pushTask(task)
+		ctrl.pushtasks[#ctrl.pushtasks + 1] = task
+	end
+
+	function ctrl:setOption(id, value)
+		ctrl.options[#ctrl.options + 1] = { id = id,
+						    value = value, }
+	end
+	return ctrl
+end
+
+-- fake DCS unit; optional fields come in the opts table
+local function mkunit(name, opts)
+	opts = opts or {}
+	local u = {
+		name   = name,
+		_fuel  = opts.fuel or 1.0,
+		_inair = opts.inair or false,
+		_alive = opts.alive ~= false,
+		_exist = opts.exist ~= false,
+		_life  = opts.life or 100,
+		_life0 = opts.life0 or 100,
+		_desc  = opts.desc or
+			 { attributes = { Air = true,
+					  Airplanes = true, }, },
+	}
+
+	function u:getName()
+		return u.name
+	end
+
+	function u:getTypeName()
+		return opts.type or "F-16C"
+	end
+
+	function u:getPoint()
+		return { x = opts.x or 0, y = opts.y or 0,
+			 z = opts.z or 0, }
+	end
+
+	function u:getFuel()
+		return u._fuel
+	end
+
+	function u:isAlive()
+		return u._alive
+	end
+
+	function u:isExist()
+		return u._exist
+	end
+
+	function u:inAir()
+		return u._inair
+	end
+
+	function u:getLife()
+		return u._life
+	end
+
+	function u:getLife0()
+		return u._life0
+	end
+
+	function u:getDesc()
+		return u._desc
+	end
+	return u
+end
+
+-- fake DCS group backed by closures; the DCS stub provides no
+-- factories
+local function mkgroup(name, owner, units)
+	local grp = {
+		_name  = name,
+		_owner = owner or 2,
+		_units = units or {},
+		_ctrl  = mkctrl(),
+	}
+
+	function grp:getName()
+		return grp._name
+	end
+
+	function grp:getCoalition()
+		return grp._owner
+	end
+
+	function grp:getUnits()
+		return grp._units
+	end
+
+	function grp:getController()
+		return grp._ctrl
+	end
+	return grp
+end
 local Agent = require("dct.ai.Agent")
 local WS    = require("dct.ai.WorldState")
 
@@ -158,29 +268,6 @@ end)
 describe("dct.ai.Agent aircraft behaviors", function()
 	local Sensor = require("dct.interfaces.Sensor")
 	local class  = require("dcsext.class")
-
-	-- fake DCS group backed by closures; the DCS stub provides no
-	-- factories
-	local function mkgroup(name, owner, units)
-		local grp = {
-			_name  = name,
-			_owner = owner or 2,
-			_units = units or {},
-		}
-
-		function grp:getName()
-			return grp._name
-		end
-
-		function grp:getCoalition()
-			return grp._owner
-		end
-
-		function grp:getUnits()
-			return grp._units
-		end
-		return grp
-	end
 
 	describe("fromGroup", function()
 		it("builds desc.attributes as the units' union", function()
@@ -343,101 +430,6 @@ describe("dct.ai.sensors.Aircraft", function()
 	local dgoals    = require("dct.ai.goals")
 	local dsensors  = require("dct.ai.sensors")
 	local Registry  = require("dct.ai.Registry")
-
-	-- fake DCS controller recording tasks handed to it
-	local function mkctrl()
-		local ctrl = { options = {}, }
-
-		function ctrl:setOption(id, value)
-			ctrl.options[#ctrl.options + 1] =
-				{ id = id, value = value, }
-		end
-		return ctrl
-	end
-
-	local function mkunit(name, opts)
-		opts = opts or {}
-		local u = {
-			name  = name,
-			_fuel = opts.fuel or 1.0,
-			_inair = opts.inair or false,
-			_alive = opts.alive ~= false,
-			_exist = opts.exist ~= false,
-			_life  = opts.life or 100,
-			_life0 = opts.life0 or 100,
-			_desc  = opts.desc or
-				 { attributes = { Air = true,
-						  Airplanes = true, }, },
-		}
-
-		function u:getName()
-			return u.name
-		end
-
-		function u:getTypeName()
-			return opts.type or "F-16C"
-		end
-
-		function u:getPoint()
-			return { x = opts.x or 0, y = opts.y or 0,
-				 z = opts.z or 0, }
-		end
-
-		function u:getFuel()
-			return u._fuel
-		end
-
-		function u:isAlive()
-			return u._alive
-		end
-
-		function u:isExist()
-			return u._exist
-		end
-
-		function u:inAir()
-			return u._inair
-		end
-
-		function u:getLife()
-			return u._life
-		end
-
-		function u:getLife0()
-			return u._life0
-		end
-
-		function u:getDesc()
-			return u._desc
-		end
-		return u
-	end
-
-	local function mkgroup(name, owner, units)
-		local grp = {
-			_name  = name,
-			_owner = owner or 2,
-			_units = units or {},
-			_ctrl  = mkctrl(),
-		}
-
-		function grp:getName()
-			return grp._name
-		end
-
-		function grp:getCoalition()
-			return grp._owner
-		end
-
-		function grp:getUnits()
-			return grp._units
-		end
-
-		function grp:getController()
-			return grp._ctrl
-		end
-		return grp
-	end
 
 	local function mkairagent(grp)
 		local agent = Agent.fromGroup(grp)
@@ -734,5 +726,482 @@ describe("dct.ai.sensors.Aircraft", function()
 				agent:WS():get(WS.ID.HEALTH).value)
 		assert.is_equal(0.5,
 			agent:getFact(Fact.KEYS.FUEL).value.value)
+	end)
+end)
+
+describe("dct.ai.actions aircraft", function()
+	local Action   = require("dct.interfaces.Action")
+	local Goal     = require("dct.interfaces.Goal")
+	local NodeFact = require("dct.objects.NodeFact")
+	local goap     = require("dcsext.containers.goap")
+	local vector   = require("dcsext.vector")
+	local dactions = require("dct.ai.actions")
+	local dsensors = require("dct.ai.sensors")
+	local Registry = require("dct.ai.Registry")
+	local InAir    = dactions.InAir
+	local Takeoff  = dactions.Takeoff
+	local Land     = dactions.Land
+	local GotoNodeType = dactions.GotoNodeType
+	local GotoNode   = dactions.GotoNode
+	local A2ARefuel    = dactions.A2ARefuel
+	local Idle       = dactions.Idle
+
+	local groups_byname
+	local orig_getbyname
+	local orig_ab_getbyname
+	local orig_airbases
+	local orig_getdescbyname
+
+	before_each(function()
+		Registry.reset()
+		dactions.register()
+		dsensors.register()
+
+		groups_byname = {}
+		orig_getbyname = Group.getByName
+		Group.getByName = function(name)
+			return groups_byname[name]
+		end
+		orig_ab_getbyname = Airbase.getByName
+		Airbase.getByName = function(--[[name]])
+			return {
+				getID = function() return 7 end,
+				getDesc = function()
+					return { category =
+						Airbase.Category.AIRDROME, }
+				end,
+				getPoint = function()
+					return { x = 0, y = 0, z = 15000, }
+				end,
+			}
+		end
+		-- two airbases at 10km and 20km from the origin, for
+		-- agents that compose the Aircraft sensor
+		orig_airbases = coalition.getAirbases
+		coalition.getAirbases = function(--[[side]])
+			local function mkbase(name, z)
+				return { getName = function()
+						return name end,
+					 getPoint = function()
+						return { x = 0, y = 0, z = z, }
+					 end, }
+			end
+			return {
+				mkbase("far", 20000),
+				mkbase("near", 10000),
+			}
+		end
+		orig_getdescbyname = Unit.getDescByName
+		Unit.getDescByName = function()
+			return { Kmax = 2, fuelMassMax = 3000, }
+		end
+	end)
+
+	after_each(function()
+		Group.getByName = orig_getbyname
+		Airbase.getByName = orig_ab_getbyname
+		coalition.getAirbases = orig_airbases
+		Unit.getDescByName = orig_getdescbyname
+	end)
+
+	local function mksimpleagent(grp, units)
+		grp = grp or mkgroup("alpha", 2, units or {})
+		groups_byname["alpha"] = grp
+		local agent = Agent.fromGroup(grp)
+		return agent, grp
+	end
+
+	it("orders follow the category bands", function()
+		local agent = mksimpleagent()
+
+		-- Start (Takeoff) < Move (GotoNode, GotoNodeType) <
+		-- Terminal (A2ARefuel, Idle, Land); the planner sequences
+		-- categories by order and chooses within a category by
+		-- preconditions and cost, so band mates share one value
+		assert.is_equal(1, Takeoff(agent).order)
+		assert.is_equal(10, GotoNodeType(agent).order)
+		assert.is_equal(10, GotoNode(agent).order)
+		assert.is_equal(100, A2ARefuel(agent).order)
+		assert.is_equal(100, Idle(agent).order)
+		assert.is_equal(100, Land(agent).order)
+	end)
+
+	describe("InAir", function()
+		it("folds mixed unit states into INAIR", function()
+			local u1 = mkunit("u1", { inair = false, })
+			local u2 = mkunit("u2", { inair = false, })
+			local agent = mksimpleagent(nil, { u1, u2, })
+			local a = InAir(agent, 1, {}, {}, 1)
+			a:enter()
+
+			-- no unit in air: false
+			a:processChangeState()
+			assert.is_false(agent:WS():get(WS.ID.INAIR).value)
+
+			-- mixed state leaves the symbol unchanged
+			u1._inair = true
+			a:enter()
+			a:processChangeState()
+			assert.is_false(agent:WS():get(WS.ID.INAIR).value)
+
+			-- all units in air: true
+			a:onEvent({ id = world.event.S_EVENT_TAKEOFF,
+				    initiator = u2, })
+			a:processChangeState()
+			assert.is_true(agent:WS():get(WS.ID.INAIR).value)
+
+			-- mixed again: unchanged (still true)
+			a:onEvent({ id = world.event.S_EVENT_LAND,
+				    initiator = u1, })
+			a:processChangeState()
+			assert.is_true(agent:WS():get(WS.ID.INAIR).value)
+
+			-- none in air: false
+			a:onEvent({ id = world.event.S_EVENT_LAND,
+				    initiator = u2, })
+			a:processChangeState()
+			assert.is_false(agent:WS():get(WS.ID.INAIR).value)
+
+			-- a dead unit drops out of the tracking; the
+			-- remaining unit is in air
+			a:onEvent({ id = world.event.S_EVENT_TAKEOFF,
+				    initiator = u2, })
+			a:onEvent({ id = world.event.S_EVENT_DEAD,
+				    initiator = u1, })
+			a:processChangeState()
+			assert.is_true(agent:WS():get(WS.ID.INAIR).value)
+		end)
+
+		it("an empty tracked set leaves INAIR unchanged", function()
+			local u1 = mkunit("u1", { inair = false, })
+			local u2 = mkunit("u2", { inair = false, })
+			local agent = mksimpleagent(nil, { u1, u2, })
+			local t = Takeoff(agent)
+			t:enter()
+			assert.is_false(agent:WS():get(WS.ID.INAIR).value)
+
+			-- all units die: the tracking set empties and the
+			-- fold must leave the symbol unchanged; reading an
+			-- empty set as "all airborne" would let a dead
+			-- group complete takeoff
+			t:onEvent({ id = world.event.S_EVENT_DEAD,
+				    initiator = u1, })
+			t:onEvent({ id = world.event.S_EVENT_DEAD,
+				    initiator = u2, })
+			assert.is_false(agent:WS():get(WS.ID.INAIR).value)
+			assert.is_equal(Action.Result.CONTINUE,
+					t:isComplete())
+		end)
+	end)
+
+	describe("Takeoff", function()
+		it("waits for all units to be airborne", function()
+			local u1 = mkunit("u1", { inair = false, })
+			local u2 = mkunit("u2", { inair = false, })
+			local agent = mksimpleagent(nil, { u1, u2, })
+			local t = Takeoff(agent)
+			t:enter()
+
+			assert.is_equal(Action.Result.CONTINUE,
+					t:isComplete())
+
+			-- mixed: still waiting
+			u1._inair = true
+			t:enter()
+			assert.is_equal(Action.Result.CONTINUE,
+					t:isComplete())
+
+			-- all airborne: complete
+			t:onEvent({ id = world.event.S_EVENT_TAKEOFF,
+				    initiator = u2, })
+			assert.is_equal(Action.Result.SUCCESS,
+					t:isComplete())
+			assert.is_true(agent:WS():get(WS.ID.INAIR).value)
+		end)
+	end)
+
+	describe("Land", function()
+		it("captures the landing route on the controller",
+		function()
+			local u1 = mkunit("u1", { inair = true, y = 3000, })
+			local u2 = mkunit("u2", { inair = true, y = 3000, })
+			local agent = mksimpleagent(nil, { u1, u2, })
+			agent:setDescKey("cruisespeed", 200)
+
+			-- destination airbase 15km away at sea level;
+			-- in-range distance at 3000m altitude is
+			-- (3000/305)*2908 + 9300 ~= 37905 so the group
+			-- is in-range immediately
+			local dest = NodeFact("Kobuleti", 1,
+					      NodeFact.TYPES.HOMEBASE)
+			dest.position = vector.Vec3.new(0, 0, 15000)
+			agent:setDescKey("destination", dest)
+
+			local land = Land(agent)
+			land:enter()
+			assert.is_equal(Action.Result.CONTINUE,
+					land:isComplete())
+			assert.is_equal(Action.Result.CONTINUE,
+					land:isComplete())
+
+			-- formation option + mission route on the
+			-- group controller
+			local grp = groups_byname["alpha"]
+			assert.is_equal(1, #grp._ctrl.options)
+			assert.is_equal(1, #grp._ctrl.settasks)
+
+			local task = grp._ctrl.settasks[1]
+			assert.is_equal("Mission", task.id)
+			assert.is_true(task.params.airborne)
+			local points = task.params.route.points
+			assert.is_equal(3, #points)
+			assert.is_equal("Start", points[1].name)
+			assert.is_equal("Terminal", points[2].name)
+			assert.is_equal("Land", points[3].name)
+			assert.is_equal(7, points[3].airdromeId)
+
+			-- units land: the action completes and clears
+			-- the destination
+			land:onEvent({ id = world.event.S_EVENT_LAND,
+				       initiator = u1, })
+			land:onEvent({ id = world.event.S_EVENT_LAND,
+				       initiator = u2, })
+			assert.is_equal(Action.Result.SUCCESS,
+					land:isComplete())
+			assert.is_false(agent:WS():get(WS.ID.INAIR).value)
+			-- the action drops its destination reference;
+			-- the agent's desc keeps the last destination
+			assert.is_nil(land.destination)
+		end)
+
+		it("completes on its own per-unit fold, not the symbol",
+		function()
+			local u1 = mkunit("u1", { inair = true,
+						  y = 3000, })
+			-- landed before the action ever ran; the mixed
+			-- spawn seeds WS INAIR false at setup
+			local u2 = mkunit("u2", { inair = false, y = 0, })
+			local agent = mksimpleagent(nil, { u1, u2, })
+			agent:addSensor("Aircraft")
+			agent:setup()
+			agent:setDescKey("cruisespeed", 200)
+
+			local dest = NodeFact("Kobuleti", 1,
+					      NodeFact.TYPES.HOMEBASE)
+			dest.position = vector.Vec3.new(0, 0, 15000)
+			agent:setDescKey("destination", dest)
+
+			local land = Land(agent)
+			land:enter()
+			-- reach the fold: in-range, route commanded
+			assert.is_equal(Action.Result.CONTINUE,
+					land:isComplete())
+			assert.is_equal(Action.Result.CONTINUE,
+					land:isComplete())
+
+			-- the WS symbol is false but a unit is still
+			-- airborne: trusting the symbol would claim
+			-- success here (the review's blocker probe)
+			assert.is_false(agent:WS():get(WS.ID.INAIR).value)
+			assert.is_equal(Action.Result.CONTINUE,
+					land:isComplete())
+
+			-- a sensor expiry writes no world state, so the
+			-- completion state is unchanged across it
+			u1._fuel = 0.5
+			dcsem.setTime(310)
+			agent:update()
+			assert.is_equal(Action.Result.CONTINUE,
+					land:isComplete())
+
+			-- the last airborne unit lands: the fold
+			-- completes and the exit state leaves INAIR
+			-- false (Plan:execute applies no effects on pop,
+			-- so the action must leave the symbol right)
+			land:onEvent({ id = world.event.S_EVENT_LAND,
+				       initiator = u1, })
+			assert.is_equal(Action.Result.SUCCESS,
+					land:isComplete())
+			assert.is_false(agent:WS():get(WS.ID.INAIR).value)
+			assert.is_nil(land.destination)
+		end)
+	end)
+
+	describe("GotoNodeType", function()
+		local function mkgoal(nodetype)
+			return Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODETYPE, nodetype),
+			}))
+		end
+
+		it("checks node-type facts procedurally", function()
+			local agent = mksimpleagent()
+			local g = GotoNodeType(agent)
+			local goal = mkgoal(NodeFact.TYPES.HOMEBASE)
+
+			assert.is_false(g:checkProceduralPreconditions(
+				goal:WS()))
+
+			local fact = NodeFact("Kobuleti", 1,
+					      NodeFact.TYPES.HOMEBASE)
+			fact.position = vector.Vec3.new(0, 0, 15000)
+			agent:setFact(nil, fact)
+			assert.is_true(g:checkProceduralPreconditions(
+				goal:WS()))
+
+			-- facts without a position do not count: with a
+			-- fresh agent holding ONLY the positionless fact
+			-- the check must reject (the assertion above
+			-- passes regardless, the valid fact stays in
+			-- memory)
+			local agent2 = mksimpleagent()
+			local g2 = GotoNodeType(agent2)
+			local nopos = NodeFact("Tbilisi", 1,
+					       NodeFact.TYPES.HOMEBASE)
+			agent2:setFact(nil, nopos)
+			assert.is_false(g2:checkProceduralPreconditions(
+				goal:WS()))
+		end)
+
+		it("routes to the best matching fact", function()
+			local agent = mksimpleagent()
+			agent:setDescKey("cruisespeed", 200)
+			local fact = NodeFact("Kobuleti", 1,
+					      NodeFact.TYPES.HOMEBASE)
+			fact.position = vector.Vec3.new(100, 500, 15000)
+			agent:setFact(nil, fact)
+
+			local goal = mkgoal(NodeFact.TYPES.HOMEBASE)
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local g = GotoNodeType(agent)
+			g:enter()
+			assert.is_equal(Action.Result.SUCCESS,
+					g:isComplete())
+			assert.is_equal(fact,
+					agent:getDescKey("destination"))
+
+			local grp = groups_byname["alpha"]
+			assert.is_equal(1, #grp._ctrl.settasks)
+			local task = grp._ctrl.settasks[1]
+			assert.is_equal("Mission", task.id)
+			local points = task.params.route.points
+			assert.is_equal(1, #points)
+			assert.is_equal(7620, points[1].alt)
+		end)
+
+		it("fails when the plan goal has no matching fact",
+		function()
+			local agent = mksimpleagent()
+			local goal = mkgoal(NodeFact.TYPES.HOMEBASE)
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local g = GotoNodeType(agent)
+			g:enter()
+			assert.is_equal(Action.Result.FAIL, g:isComplete())
+		end)
+	end)
+
+	describe("GotoNode", function()
+		it("checks the goal's node fact procedurally", function()
+			local agent = mksimpleagent()
+			local fact = NodeFact("tanker-1", 1,
+					      NodeFact.TYPES.INVALID)
+			fact.position = vector.Vec3.new(0, 5000, 20000)
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODE, fact),
+			}))
+
+			local m = GotoNode(agent)
+			assert.is_false(m:checkProceduralPreconditions(
+				goal:WS()))
+
+			agent:setFact(nil, fact)
+			assert.is_true(m:checkProceduralPreconditions(
+				goal:WS()))
+
+			-- facts without a position do not count
+			local nopos = NodeFact("tanker-2", 1,
+					       NodeFact.TYPES.INVALID)
+			local goal2 = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODE, nopos),
+			}))
+			agent:setFact(nil, nopos)
+			assert.is_false(m:checkProceduralPreconditions(
+				goal2:WS()))
+		end)
+
+		it("routes to the goal's node fact", function()
+			local agent = mksimpleagent()
+			agent:setDescKey("cruisespeed", 200)
+			local fact = NodeFact("tanker-1", 1,
+					      NodeFact.TYPES.INVALID)
+			fact.position = vector.Vec3.new(100, 5000, 20000)
+			agent:setFact(nil, fact)
+
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODE, fact),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local m = GotoNode(agent)
+			m:enter()
+			assert.is_equal(Action.Result.SUCCESS,
+					m:isComplete())
+			assert.is_equal(fact,
+					agent:getDescKey("destination"))
+
+			local grp = groups_byname["alpha"]
+			assert.is_equal(1, #grp._ctrl.settasks)
+			local points =
+				grp._ctrl.settasks[1].params.route.points
+			assert.is_equal(1, #points)
+		end)
+
+		it("fails when the goal's fact left memory", function()
+			local agent = mksimpleagent()
+			local fact = NodeFact("tanker-1", 1,
+					      NodeFact.TYPES.INVALID)
+			fact.position = vector.Vec3.new(0, 5000, 20000)
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODE, fact),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local m = GotoNode(agent)
+			m:enter()
+			assert.is_equal(Action.Result.FAIL, m:isComplete())
+		end)
+	end)
+
+	describe("A2ARefuel", function()
+		it("gates on the Refuelable attribute", function()
+			local entry = Registry.resolve(
+				Registry.KIND.ACTION, "A2ARefuel")
+			assert.is_false(entry.appliesTo({ }))
+			assert.is_false(entry.appliesTo(
+				{ attributes = { Air = true, }, }))
+			assert.is_true(entry.appliesTo(
+				{ attributes = { Refuelable = true, }, }))
+		end)
+
+		it("completes when the fuel fact reaches the target",
+		function()
+			local agent = mksimpleagent()
+			local Fact = require("dct.interfaces.Fact")
+			local ValueFact = require("dct.objects.ValueFact")
+
+			local r = A2ARefuel(agent)
+			assert.is_equal(Action.Result.CONTINUE,
+					r:isComplete())
+
+			agent:setFact(Fact.KEYS.FUEL, ValueFact(0.9, 1))
+			assert.is_equal(Action.Result.SUCCESS,
+					r:isComplete())
+		end)
 	end)
 end)
