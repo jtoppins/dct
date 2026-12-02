@@ -292,17 +292,15 @@ end
 -- Goal components are stored in the Agent's memory as GoalFacts. This
 -- call also freezes the Agent's tracked group set; Sensors seed the
 -- Agent's world state from the DCS objects they manage in their
--- `setup()` hooks.
+-- `setup()` hooks. Actions are constructed only after sensor setup so
+-- their constructors read the description keys the sensors seed, and
+-- the plan graph is always built last.
 function Agent:setup()
 	assert(not self._setup, "Agent already setup")
 
-	for _, name in ipairs({"sensors", "actions"}) do
-		local list = self["_"..name]
-		local kind = component_kind[name]
-
-		for _, spec in ipairs(self._specs[name]) do
-			append_components(list, build_component(self, kind, spec))
-		end
+	for _, spec in ipairs(self._specs.sensors) do
+		append_components(self._sensors,
+			build_component(self, component_kind.sensors, spec))
 	end
 
 	local kind = component_kind.goals
@@ -314,8 +312,15 @@ function Agent:setup()
 		self:setFact(nil, GoalFact(goal))
 	end
 	table.sort(self._sensors)
-	table.sort(self._actions)
 	tableutil.foreachCall(self._sensors, ipairs, "setup")
+
+	-- built after sensor setup: constructors read description keys
+	-- seeded there (e.g. refuelpct)
+	for _, spec in ipairs(self._specs.actions) do
+		append_components(self._actions,
+			build_component(self, component_kind.actions, spec))
+	end
+	table.sort(self._actions)
 	self._plangraph = WS.Graph(self, self._actions)
 	self._setup = true
 	self._specs = nil

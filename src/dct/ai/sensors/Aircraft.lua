@@ -1,8 +1,9 @@
 -- SPDX-License-Identifier: LGPL-3.0
 
---- Aircraft sensor. Sets the defaults for aircraft groups and monitors
--- fuel and homebase facts of the tracked units, pruning dead groups
--- from the agent's tracked set.
+--- Aircraft sensor. Sets the defaults for aircraft groups, monitors
+-- fuel and homebase facts of the tracked units, publishes giveable
+-- fuel for tankers, and prunes dead groups from the agent's
+-- tracked set.
 -- @classmod dct.ai.sensors.Aircraft
 
 local class    = require("dcsext.class")
@@ -195,12 +196,41 @@ local function set_bingo_fact(agent)
 	agent:setFact(Fact.KEYS.BINGO, ValueFact(bingo, 1))
 end
 
+--- Publish the giveable fuel fact: the kilograms of fuel the agent
+-- could hand over, its lowest internal fuel mass minus the bingo
+-- mass and the reserve. Only agents with the DCS "Tankers"
+-- attribute carry fuel others can take, and the bingo fact must
+-- already be seeded (set_bingo_fact); otherwise nothing is
+-- published. The raw fuel fraction fact is left untouched (the
+-- tanker's own RTB relevance needs it); the FindTanker sensor's
+-- usability gate reads this giveable fact instead.
+local function seed_giveable(agent)
+	if not agent:hasAttribute("Tankers") then
+		return
+	end
+
+	local bingo = agent:getFact(Fact.KEYS.BINGO)
+	if bingo == nil then
+		return
+	end
+
+	local actype = next(agent:getDescKey("unitTypeCnt"))
+	local fuelMassMax = Unit.getDescByName(actype).fuelMassMax
+	local fuel_kg = find_lowest_fuel(agent) * fuelMassMax
+	local bingo_kg = bingo.value.value * fuelMassMax
+	local reserve_kg = agent:getDescKey("reservefuel")
+
+	agent:setFact(Fact.KEYS.GIVEABLEFUEL,
+		     ValueFact(fuel_kg - (bingo_kg + reserve_kg), 1))
+end
+
 --- Spawn-time initialization. Applies the default AI options, seeds
--- the stubbed performance data, seeds the fuel, homebase, and bingo
--- facts the agent's goals read, and seeds the initial INAIR state
--- (the setup-time WorldState exception). Health is not written: the
--- agent is created OPERATIONAL. Groups reporting no live units keep
--- the world state and fact defaults.
+-- the stubbed performance data, seeds the fuel, homebase, bingo,
+-- and (for tankers) giveable fuel facts the agent's goals read, and
+-- seeds the initial INAIR state (the setup-time WorldState
+-- exception). Health is not written: the agent is created
+-- OPERATIONAL. Groups reporting no live units keep the world state
+-- and fact defaults.
 function Aircraft:setup()
 	seed_typeinfo(self.agent)
 	if next(self.agent:getDescKey("unitTypeCnt")) ~= nil then
@@ -209,6 +239,7 @@ function Aircraft:setup()
 		set_homebase_fact(self.agent)
 		seed_fuel(self.agent)
 		set_bingo_fact(self.agent)
+		seed_giveable(self.agent)
 	end
 	self._timer:reset()
 	self._timer:start()
@@ -217,10 +248,10 @@ end
 --- Periodic update. On each expiry prune dead groups from the
 -- agent's tracked set (an emptied set concludes agent death, with
 -- the death notification flowing out of setHealth) and refresh the
--- fuel fact; every second expiry the bingo and homebase facts are
--- refreshed as well, the 600 s cadence the attic ran them at. No
--- world state symbols are written at runtime; sensors publish memory
--- facts only.
+-- fuel and giveable fuel facts; every second expiry the bingo and
+-- homebase facts are refreshed as well, the 600 s cadence the attic
+-- ran them at. No world state symbols are written at runtime;
+-- sensors publish memory facts only.
 --
 -- @return boolean; true on an expiry, stopping further sensor
 --     processing for this update window
@@ -239,6 +270,7 @@ function Aircraft:update()
 	end
 
 	seed_fuel(self.agent)
+	seed_giveable(self.agent)
 
 	self._count = self._count + 1
 	if self._count % 2 == 0 then

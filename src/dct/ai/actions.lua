@@ -13,6 +13,7 @@ local Takeoff  = require("dct.ai.actions.Takeoff")
 local Land     = require("dct.ai.actions.Land")
 local GotoNodeType = require("dct.ai.actions.GotoNodeType")
 local GotoNode   = require("dct.ai.actions.GotoNode")
+local GotoTarget = require("dct.ai.actions.GotoTarget")
 local A2ARefuel    = require("dct.ai.actions.A2ARefuel")
 
 --- Test the description table for the DCS "Air" attribute.
@@ -54,6 +55,11 @@ local function register()
 		appliesTo = is_aircraft,
 	})
 	Registry.register(Registry.KIND.ACTION, {
+		name = "GotoTarget",
+		factory = GotoTarget,
+		appliesTo = is_aircraft,
+	})
+	Registry.register(Registry.KIND.ACTION, {
 		name = "A2ARefuel",
 		factory = A2ARefuel,
 		appliesTo = is_refuelable,
@@ -70,5 +76,6 @@ return {
 	Land         = Land,
 	GotoNodeType = GotoNodeType,
 	GotoNode     = GotoNode,
+	GotoTarget   = GotoTarget,
 	A2ARefuel    = A2ARefuel,
 }

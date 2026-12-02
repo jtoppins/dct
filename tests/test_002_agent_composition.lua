@@ -84,6 +84,27 @@ describe("Agent composition", function()
 					       1, true))
 	end)
 
+	it("builds actions after sensor setup", function()
+		local SeedSensor = class("SeedSensor", Sensor)
+		function SeedSensor:__init(agent)
+			Sensor.__init(self, agent, 1)
+		end
+		function SeedSensor:setup()
+			self.agent:setDescKey("refuelpct", 0.6)
+		end
+
+		require("dct.ai.actions").register()
+
+		local agent = newagent({ Refuelable = true, })
+		agent:addSensor(function(a) return SeedSensor(a) end)
+		agent:addAction("A2ARefuel")
+		agent:setup()
+
+		-- the action constructor ran after the sensor seeded
+		-- the desc key, so it saw 0.6 rather than the fallback
+		assert.are.equal(0.6, agent._actions[1].tgtFuelState)
+	end)
+
 	it("constructs goals through their own factory", function()
 		Registry.register(Registry.KIND.GOAL, {
 			name = "TestGoal",

@@ -6,6 +6,7 @@
 local vector = require("dcsext.vector")
 local Fact    = require("dct.interfaces.Fact")
 local NodeFact = require("dct.objects.NodeFact")
+local CharacterFact = require("dct.objects.CharacterFact")
 
 local utils = {}
 
@@ -104,6 +105,25 @@ function utils.fuel_bingo(agent, curpos)
 	return bingomass / acdesc.fuelMassMax
 end
 
+--- Calculate the fuel mass the agent's groups need to receive to
+-- bring every live unit up to the refuelpct fuel fraction; units
+-- already at or above refuelpct contribute nothing and each unit
+-- uses its own type's fuelMassMax. The fraction comes from the
+-- agent's refuelpct desc key, seeded by the Aircraft sensor.
+-- @param agent agent we are interested in
+-- @return fuel mass in kg the agent's groups need to receive
+function utils.refuel_deficit(agent)
+	local refuelpct = agent:getDescKey("refuelpct")
+	local deficit = 0
+
+	for _, unit in agent:iterateUnits(utils.is_unit_live) do
+		local short = math.max(0, refuelpct - unit:getFuel())
+		local acdesc = Unit.getDescByName(unit:getTypeName())
+		deficit = deficit + short * acdesc.fuelMassMax
+	end
+	return deficit
+end
+
 -- A homebase fact will have
 --     object = airbase name
 --     objtype = node type
@@ -118,6 +138,24 @@ function utils.build_homebase_fact(airbase, priority)
 	local fact = NodeFact(airbase, priority,
 			      NodeFact.TYPES.HOMEBASE)
 	fact.position = vector.Vec3(ab:getPoint())
+	return fact
+end
+
+-- A tanker fact will have
+--     object = tanker group/agent name
+--     objtype = DCS unit type name
+--     position = tanker position at discovery time
+--     owner = coalition owning the tanker
+--- Build a tanker Character fact from a DCS service-list unit.
+-- @param unit DCS unit from coalition.getServiceProviders
+-- @param owner coalition that owns the tanker
+-- @param importance the fact's confidence
+-- @return the built tanker CharacterFact
+function utils.build_tanker_fact(unit, owner, importance)
+	local fact = CharacterFact(unit:getGroup():getName(),
+				   importance, unit:getTypeName())
+	fact.position = vector.Vec3(unit:getPoint())
+	fact.owner = owner
 	return fact
 end
 

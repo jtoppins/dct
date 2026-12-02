@@ -338,6 +338,101 @@ describe("dct.ai.utils", function()
 		}))
 		Unit.getDescByName = old
 	end)
+
+	describe("refuel_deficit", function()
+		local groups_byname
+		local orig_getbyname
+		local orig_getdescbyname
+
+		before_each(function()
+			groups_byname = {}
+			orig_getbyname = Group.getByName
+			Group.getByName = function(name)
+				return groups_byname[name]
+			end
+			orig_getdescbyname = Unit.getDescByName
+			Unit.getDescByName = function(tname)
+				return { Kmax = 2,
+					 fuelMassMax = (tname == "F-15E")
+						      and 4000 or 3000, }
+			end
+		end)
+
+		after_each(function()
+			Group.getByName = orig_getbyname
+			Unit.getDescByName = orig_getdescbyname
+		end)
+
+		it("sums the fuel deficit over live units", function()
+			local grp = mkgroup("alpha", 2, {
+				mkunit("u1", { fuel = 0.5, }),
+				mkunit("u2", { fuel = 0.2,
+					       type = "F-15E", }),
+			})
+			groups_byname["alpha"] = grp
+			local agent = Agent.fromGroup(grp)
+			agent:setDescKey("refuelpct", 0.85)
+
+			-- per-unit type masses: (0.85-0.5)*3000 +
+			-- (0.85-0.2)*4000
+			assert.is_equal((0.85-0.5)*3000 + (0.85-0.2)*4000,
+				utils.refuel_deficit(agent))
+		end)
+
+		it("clamps deficits at zero and skips dead units",
+		function()
+			local grp = mkgroup("alpha", 2, {
+				-- above refuelpct: contributes nothing
+				mkunit("u1", { fuel = 0.9, }),
+				-- gone from DCS: does not count
+				mkunit("u2", { fuel = 0.0,
+					       exist = false, }),
+				mkunit("u3", { fuel = 0.5,
+					       type = "F-15E", }),
+			})
+			groups_byname["alpha"] = grp
+			local agent = Agent.fromGroup(grp)
+			agent:setDescKey("refuelpct", 0.85)
+
+			-- only u3 is short: (0.85-0.5)*4000
+			assert.is_equal((0.85-0.5)*4000,
+				utils.refuel_deficit(agent))
+		end)
+
+		it("is zero when every unit is at refuelpct", function()
+			local grp = mkgroup("alpha", 2, {
+				mkunit("u1", { fuel = 0.85, }),
+			})
+			groups_byname["alpha"] = grp
+			local agent = Agent.fromGroup(grp)
+			agent:setDescKey("refuelpct", 0.85)
+
+			assert.is_equal(0, utils.refuel_deficit(agent))
+		end)
+	end)
+
+	it("builds a tanker character fact from a service unit",
+	function()
+		local CharacterFact = require("dct.objects.CharacterFact")
+		local grp = mkgroup("tanker-1", 2, {})
+		local unit = mkunit("t1", { type = "KC-135",
+					    x = 100, y = 2000,
+					    z = 30000, })
+		function unit:getGroup()
+			return grp
+		end
+
+		local fact = utils.build_tanker_fact(unit, 2, 0.9)
+
+		assert.is_true(fact:isa(CharacterFact))
+		-- the fact is keyed by the tanker's group/agent name
+		assert.is_equal("tanker-1", fact.object.value)
+		assert.is_equal("KC-135", fact.objtype.value)
+		assert.is_equal(0.9, fact.object.confidence)
+		assert.are_same(vector.Vec3.new(100, 2000, 30000),
+				fact.position)
+		assert.is_equal(2, fact.owner)
+	end)
 end)
 
 describe("dct.ai.Agent aircraft behaviors", function()
@@ -802,6 +897,72 @@ describe("dct.ai.sensors.Aircraft", function()
 		assert.is_equal(0.5,
 			agent:getFact(Fact.KEYS.FUEL).value.value)
 	end)
+
+	it("publishes giveable fuel for a Tankers-attribute agent",
+	function()
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { fuel = 0.9, inair = true, }),
+			mkunit("u2", { fuel = 0.75, inair = true, }),
+		})
+		for _, u in ipairs(grp._units) do
+			u._desc.attributes.Tankers = true
+		end
+		groups_byname["alpha"] = grp
+
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+
+		local giveable = agent:getFact(Fact.KEYS.GIVEABLEFUEL)
+		assert.is_true(giveable:isa(ValueFact))
+		-- lowest fuel 0.75 x 3000 = 2250 kg minus the bingo
+		-- mass (660 kg, the setup-time homebase geometry)
+		-- and the 500 kg reserve
+		assert.is_equal(2250 - 660 - 500, giveable.value.value)
+
+		-- the raw fuel fraction fact is unchanged; the
+		-- tanker's own RTB relevance needs it
+		assert.is_equal(0.75,
+			agent:getFact(Fact.KEYS.FUEL).value.value)
+	end)
+
+	it("publishes no giveable fuel for non-tankers", function()
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { fuel = 0.9, inair = true, }),
+		})
+		groups_byname["alpha"] = grp
+
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+
+		assert.is_nil(agent:getFact(Fact.KEYS.GIVEABLEFUEL))
+	end)
+
+	it("refreshes the giveable fact on each expiry", function()
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { fuel = 0.9, inair = true, }),
+		})
+		grp._units[1]._desc.attributes.Tankers = true
+		groups_byname["alpha"] = grp
+
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+		local sensor = agent._sensors[1]
+
+		-- fuel burned; the timer has not expired so the
+		-- giveable fact keeps its setup-time value
+		grp._units[1]._fuel = 0.5
+		dcsem.setTime(100)
+		assert.is_false(sensor:update())
+		assert.is_equal(2700 - 660 - 500,
+			agent:getFact(Fact.KEYS.GIVEABLEFUEL).value.value)
+
+		-- first expiry (300s): the giveable fact refreshes
+		-- alongside the fuel fact
+		dcsem.setTime(300)
+		assert.is_true(sensor:update())
+		assert.is_equal(1500 - 660 - 500,
+			agent:getFact(Fact.KEYS.GIVEABLEFUEL).value.value)
+	end)
 end)
 
 describe("dct.ai.actions aircraft", function()
@@ -818,6 +979,7 @@ describe("dct.ai.actions aircraft", function()
 	local Land     = dactions.Land
 	local GotoNodeType = dactions.GotoNodeType
 	local GotoNode   = dactions.GotoNode
+	local GotoTarget = dactions.GotoTarget
 	local A2ARefuel    = dactions.A2ARefuel
 	local Idle       = dactions.Idle
 
@@ -889,13 +1051,15 @@ describe("dct.ai.actions aircraft", function()
 	it("orders follow the category bands", function()
 		local agent = mksimpleagent()
 
-		-- Start (Takeoff) < Move (GotoNode, GotoNodeType) <
-		-- Terminal (A2ARefuel, Idle, Land); the planner sequences
-		-- categories by order and chooses within a category by
-		-- preconditions and cost, so band mates share one value
+		-- Start (Takeoff) < Move (GotoNode, GotoNodeType,
+		-- GotoTarget) < Terminal (A2ARefuel, Idle, Land); the
+		-- planner sequences categories by order and chooses
+		-- within a category by preconditions and cost, so band
+		-- mates share one value
 		assert.is_equal(1, Takeoff(agent).order)
 		assert.is_equal(10, GotoNodeType(agent).order)
 		assert.is_equal(10, GotoNode(agent).order)
+		assert.is_equal(10, GotoTarget(agent).order)
 		assert.is_equal(100, A2ARefuel(agent).order)
 		assert.is_equal(100, Idle(agent).order)
 		assert.is_equal(100, Land(agent).order)
@@ -1253,7 +1417,87 @@ describe("dct.ai.actions aircraft", function()
 		end)
 	end)
 
+	describe("GotoTarget", function()
+		local CharacterFact = require("dct.objects.CharacterFact")
+
+		it("checks the goal's character fact procedurally",
+		function()
+			local agent = mksimpleagent()
+			local fact = CharacterFact("tanker-1", 1, "KC-135")
+			fact.position = vector.Vec3.new(0, 5000, 20000)
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATTARGET, "tanker-1"),
+			}))
+
+			local m = GotoTarget(agent)
+			assert.is_false(m:checkProceduralPreconditions(
+				goal:WS()))
+
+			agent:setFact("tanker-1", fact)
+			assert.is_true(m:checkProceduralPreconditions(
+				goal:WS()))
+
+			-- facts without a position do not count
+			local nopos = CharacterFact("tanker-2", 1,
+						     "KC-135")
+			local goal2 = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATTARGET, "tanker-2"),
+			}))
+			agent:setFact("tanker-2", nopos)
+			assert.is_false(m:checkProceduralPreconditions(
+				goal2:WS()))
+		end)
+
+		it("routes to the goal's character fact", function()
+			local agent = mksimpleagent()
+			agent:setDescKey("cruisespeed", 200)
+			local fact = CharacterFact("tanker-1", 1, "KC-135")
+			fact.position = vector.Vec3.new(100, 5000, 20000)
+			agent:setFact("tanker-1", fact)
+
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATTARGET, "tanker-1"),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local m = GotoTarget(agent)
+			m:enter()
+			assert.is_equal(Action.Result.SUCCESS,
+					m:isComplete())
+
+			-- GotoTarget feeds no terminal action; the
+			-- destination desc key must stay untouched
+			assert.is_nil(agent:getDescKey("destination"))
+
+			local grp = groups_byname["alpha"]
+			assert.is_equal(1, #grp._ctrl.settasks)
+			local task = grp._ctrl.settasks[1]
+			assert.is_equal("Mission", task.id)
+			local points = task.params.route.points
+			assert.is_equal(1, #points)
+			assert.is_equal(7620, points[1].alt)
+		end)
+
+		it("fails when the goal's fact left memory", function()
+			local agent = mksimpleagent()
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATTARGET, "tanker-1"),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local m = GotoTarget(agent)
+			m:enter()
+			assert.is_equal(Action.Result.FAIL, m:isComplete())
+		end)
+	end)
+
 	describe("A2ARefuel", function()
+		local Fact         = require("dct.interfaces.Fact")
+		local ValueFact     = require("dct.objects.ValueFact")
+		local CharacterFact = require("dct.objects.CharacterFact")
+
 		it("gates on the Refuelable attribute", function()
 			local entry = Registry.resolve(
 				Registry.KIND.ACTION, "A2ARefuel")
@@ -1267,8 +1511,6 @@ describe("dct.ai.actions aircraft", function()
 		it("completes when the fuel fact reaches the target",
 		function()
 			local agent = mksimpleagent()
-			local Fact = require("dct.interfaces.Fact")
-			local ValueFact = require("dct.objects.ValueFact")
 
 			local r = A2ARefuel(agent)
 			assert.is_equal(Action.Result.CONTINUE,
@@ -1278,14 +1520,190 @@ describe("dct.ai.actions aircraft", function()
 			assert.is_equal(Action.Result.SUCCESS,
 					r:isComplete())
 		end)
+
+		it("checks the goal's tanker procedurally", function()
+			local agent = mksimpleagent()
+			local fact = CharacterFact("tanker-1", 1, "KC-135")
+			fact.position = vector.Vec3.new(0, 5000, 20000)
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATTARGET, "tanker-1"),
+			}))
+
+			local r = A2ARefuel(agent)
+
+			-- the character fact is missing from memory
+			assert.is_false(r:checkProceduralPreconditions(
+				goal:WS()))
+
+			-- the fact is known but the tanker group is gone
+			agent:setFact("tanker-1", fact)
+			assert.is_false(r:checkProceduralPreconditions(
+				goal:WS()))
+
+			-- the tanker is alive but grounded
+			local tgrp = mkgroup("tanker-1", 2, {
+				mkunit("t1", { inair = false, }),
+			})
+			groups_byname["tanker-1"] = tgrp
+			assert.is_false(r:checkProceduralPreconditions(
+				goal:WS()))
+
+			-- the tanker is live and airborne
+			tgrp._units[1]._inair = true
+			assert.is_true(r:checkProceduralPreconditions(
+				goal:WS()))
+
+			-- facts without a position do not count
+			fact.position = nil
+			assert.is_false(r:checkProceduralPreconditions(
+				goal:WS()))
+		end)
+
+		it("captures the Refueling task on enter", function()
+			local agent = mksimpleagent()
+			local fact = CharacterFact("tanker-1", 1, "KC-135")
+			fact.position = vector.Vec3.new(0, 5000, 20000)
+			agent:setFact("tanker-1", fact)
+			local tgrp = mkgroup("tanker-1", 2, {
+				mkunit("t1", { inair = true, }),
+			})
+			groups_byname["tanker-1"] = tgrp
+
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATTARGET, "tanker-1"),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local r = A2ARefuel(agent)
+			r:enter()
+			assert.is_equal(Action.Result.CONTINUE,
+					r:isComplete())
+
+			-- the Refueling task replaces the GotoTarget
+			-- route on the receiver's controller
+			local grp = groups_byname["alpha"]
+			assert.is_equal(1, #grp._ctrl.settasks)
+			assert.is_equal("Refueling",
+				grp._ctrl.settasks[1].id)
+			-- the tanker's controller is untouched
+			assert.is_equal(0, #tgrp._ctrl.settasks)
+		end)
+
+		it("fails on enter when the tanker fact is missing",
+		function()
+			local agent = mksimpleagent()
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATTARGET, "tanker-1"),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local r = A2ARefuel(agent)
+			r:enter()
+			assert.is_equal(Action.Result.FAIL, r:isComplete())
+
+			-- FAIL is final even when the fuel fact is high,
+			-- and no hold is commanded
+			agent:setFact(Fact.KEYS.FUEL, ValueFact(0.9, 1))
+			assert.is_equal(Action.Result.FAIL, r:isComplete())
+			local grp = groups_byname["alpha"]
+			assert.is_equal(0, #grp._ctrl.settasks)
+		end)
+
+		it("defaults the target fuel state from refuelpct",
+		function()
+			local agent = mksimpleagent()
+			agent:setDescKey("refuelpct", 0.8)
+			assert.is_equal(0.8, A2ARefuel(agent).tgtFuelState)
+		end)
+
+		it("follows the tanker once on the success transition",
+		function()
+			local agent = mksimpleagent()
+			agent:setDescKey("refuelpct", 0.85)
+			local fact = CharacterFact("tanker-1", 1, "KC-135")
+			fact.position = vector.Vec3.new(0, 5000, 20000)
+			agent:setFact("tanker-1", fact)
+			local tgrp = mkgroup("tanker-1", 2, {
+				mkunit("t1", { inair = true, }),
+			})
+			groups_byname["tanker-1"] = tgrp
+			function tgrp:getID()
+				return 42
+			end
+
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATTARGET, "tanker-1"),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local r = A2ARefuel(agent)
+			r:enter()
+			local grp = groups_byname["alpha"]
+
+			-- below target: CONTINUE, no follow task
+			agent:setFact(Fact.KEYS.FUEL, ValueFact(0.5, 1))
+			assert.is_equal(Action.Result.CONTINUE,
+					r:isComplete())
+			assert.is_equal(1, #grp._ctrl.settasks)
+
+			-- fuel reaches refuelpct: SUCCESS and the Follow
+			-- hold commanded exactly once, on the receiver's
+			-- controller, referencing the tanker group
+			agent:setFact(Fact.KEYS.FUEL, ValueFact(0.9, 1))
+			assert.is_equal(Action.Result.SUCCESS,
+					r:isComplete())
+			assert.is_equal(2, #grp._ctrl.settasks)
+			assert.is_equal("Follow",
+				grp._ctrl.settasks[2].id)
+			assert.is_equal(42,
+				grp._ctrl.settasks[2].params.groupId)
+
+			-- the success transition fires once; repeat
+			-- polls do not re-command the hold
+			assert.is_equal(Action.Result.SUCCESS,
+					r:isComplete())
+			assert.is_equal(2, #grp._ctrl.settasks)
+		end)
+
+		it("succeeds without the hold when the tanker is gone",
+		function()
+			local agent = mksimpleagent()
+			agent:setDescKey("refuelpct", 0.85)
+			local fact = CharacterFact("tanker-1", 1, "KC-135")
+			fact.position = vector.Vec3.new(0, 5000, 20000)
+			agent:setFact("tanker-1", fact)
+			local tgrp = mkgroup("tanker-1", 2, {
+				mkunit("t1", { inair = true, }),
+			})
+			groups_byname["tanker-1"] = tgrp
+
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATTARGET, "tanker-1"),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local r = A2ARefuel(agent)
+			r:enter()
+
+			-- the tanker leaves the world before the
+			-- action completes: skip the hold, still succeed
+			groups_byname["tanker-1"] = nil
+			agent:setFact(Fact.KEYS.FUEL, ValueFact(0.9, 1))
+			assert.is_equal(Action.Result.SUCCESS,
+					r:isComplete())
+			local grp = groups_byname["alpha"]
+			assert.is_equal(1, #grp._ctrl.settasks)
+		end)
 	end)
 end)
 
 describe("dct.ai.goals RTB/A2ARefuel", function()
 	local RTB     = require("dct.ai.goals.RTB")
 	local A2ARefuel = require("dct.ai.goals.A2ARefuel")
-	local NodeFact = require("dct.objects.NodeFact")
-	local vector   = require("dcsext.vector")
 	local dactions = require("dct.ai.actions")
 	local dgoals   = require("dct.ai.goals")
 	local dsensors = require("dct.ai.sensors")
@@ -1449,14 +1867,16 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 		assert.is_not_nil(dgoals.A2ARefuel)
 	end)
 
-	it("constructs the A2ARefuel goal against a tanker node",
+	it("constructs the A2ARefuel goal against a tanker name",
 	function()
-		local fact = NodeFact("tanker-1", 1,
-				      NodeFact.TYPES.INVALID)
-		fact.position = vector.Vec3.new(0, 5000, 20000)
-		local goal = A2ARefuel(fact)
+		assert.has_error(function()
+			A2ARefuel(nil)
+		end)
 
-		assert.is_equal(fact, goal:WS():get(WS.ID.ATNODE).value)
+		local goal = A2ARefuel("tanker-1")
+
+		assert.is_equal("tanker-1",
+			goal:WS():get(WS.ID.ATTARGET).value)
 		assert.is_true(goal:WS():get(WS.ID.INAIR).value)
 		assert.is_equal(WS.STANCE.REFUELING,
 				goal:WS():get(WS.ID.STANCE).value)
