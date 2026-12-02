@@ -1,14 +1,14 @@
 -- SPDX-License-Identifier: LGPL-3.0
 
---- GotoTarget action. Routes the agent toward the target the goal
+--- FlytoTarget action. Routes the agent toward the target the goal
 -- names via the ATTARGET world state symbol, whose value is an agent
 -- name; the target's character fact is looked up directly in memory
--- under that name. Unlike GotoNode it records no destination desc
+-- under that name. Unlike FlytoNode it records no destination desc
 -- key, so no terminal action inherits this route.
--- Like every GotoX action this completes when the route has been
+-- Like every FlytoX action this completes when the route has been
 -- commanded, not on arrival: the in-range threshold belongs to the
 -- terminal action, which varies by purpose (5NM rejoin, 40NM attack).
--- @classmod dct.ai.actions.GotoTarget
+-- @classmod dct.ai.actions.FlytoTarget
 
 local class   = require("dcsext.class")
 local WS      = require("dct.ai.WorldState")
@@ -18,11 +18,11 @@ local Waypoint= require("dcsext.ai.Waypoint")
 local Route   = require("dcsext.ai.Route")
 local Action  = require("dct.interfaces.Action")
 
-local GotoTarget = class("GotoTarget", Action)
+local FlytoTarget = class("FlytoTarget", Action)
 
 --- Constructor.
 -- @param agent the Agent the action is attached to
-function GotoTarget:__init(agent)
+function FlytoTarget:__init(agent)
 	Action.__init(self, agent, 3, {
 		-- preconditions
 		goap.Property(WS.ID.INAIR, true),
@@ -44,7 +44,7 @@ end
 -- fact set.
 -- @param goal the goal world state being planned for
 -- @return true when the goal's target fact exists with a position
-function GotoTarget:checkProceduralPreconditions(goal)
+function FlytoTarget:checkProceduralPreconditions(goal)
 	local name = goal:get(WS.ID.ATTARGET).value
 	local fact = self.agent:getFact(name)
 	return fact ~= nil and fact.position ~= nil
@@ -53,7 +53,7 @@ end
 --- Route the agent to the goal's target fact; a direct route to the
 -- target's position approximates path finding for now. Fails when
 -- the fact has left memory or lost its position.
-function GotoTarget:enter()
+function FlytoTarget:enter()
 	self.complete = Action.Result.CONTINUE
 	local plan = self.agent:getPlan()
 	local name = plan:getGoal():WS():get(WS.ID.ATTARGET).value
@@ -87,8 +87,8 @@ function GotoTarget:enter()
 	self.complete = Action.Result.SUCCESS
 end
 
-function GotoTarget:isComplete()
+function FlytoTarget:isComplete()
 	return self.complete
 end
 
-return GotoTarget
+return FlytoTarget

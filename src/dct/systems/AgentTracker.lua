@@ -118,7 +118,7 @@ end
 --- An Agent object is composed of a lot of subcomponents; this
 -- method provides a custom way of constructing the Agent object.
 -- It composes the Aircraft and Planning sensors, the aircraft
--- action set (including GotoTarget), and the Idle/RTB goals;
+-- action set (including FlytoTarget), and the Idle/RTB goals;
 -- Refuelable agents additionally get the A2ARefuel action and the
 -- FindTanker sensor, injected with the tracker's name-to-agent
 -- lookup through a closure spec so dct.ai never requires
@@ -136,9 +136,9 @@ function AgentTracker:buildAgent(grp)
 	agent:addAction("Idle")
 	agent:addAction("Takeoff")
 	agent:addAction("Land")
-	agent:addAction("GotoNodeType")
-	agent:addAction("GotoNode")
-	agent:addAction("GotoTarget")
+	agent:addAction("FlytoNodeType")
+	agent:addAction("FlytoNode")
+	agent:addAction("FlytoTarget")
 	if agent:hasAttribute("Refuelable") then
 		agent:addAction("A2ARefuel")
 		-- FindTanker has a non-generic constructor: the closure

@@ -3,7 +3,7 @@
 --- Idle action. Keeps the Agent idle and never completes, forcing a
 -- replan whenever a higher relevance goal appears. Terminal action
 -- category: the planner sequences Start (Takeoff) and Move
--- (GotoNode/GotoNodeType) ahead of it.
+-- (FlytoNode/FlytoNodeType) ahead of it.
 -- @classmod dct.ai.actions.Idle
 
 local class  = require("dcsext.class")

@@ -1,13 +1,13 @@
 -- SPDX-License-Identifier: LGPL-3.0
 
---- GotoNode action. Routes the agent to the specific node the goal
+--- FlytoNode action. Routes the agent to the specific node the goal
 -- names via the ATNODE world state symbol and records the node fact
--- as the agent's destination. Derived from GotoNodeType's structure;
+-- as the agent's destination. Derived from FlytoNodeType's structure;
 -- exists in no attic branch.
--- Like every GotoX action this completes when the route has been
+-- Like every FlytoX action this completes when the route has been
 -- commanded, not on arrival: the in-range threshold belongs to the
 -- terminal action, which varies by purpose (5NM rejoin, 40NM attack).
--- @classmod dct.ai.actions.GotoNode
+-- @classmod dct.ai.actions.FlytoNode
 
 local class   = require("dcsext.class")
 local WS      = require("dct.ai.WorldState")
@@ -18,7 +18,7 @@ local Route   = require("dcsext.ai.Route")
 local Action  = require("dct.interfaces.Action")
 local utils   = require("dct.ai.utils")
 
-local GotoNode = class("GotoNode", Action)
+local FlytoNode = class("FlytoNode", Action)
 
 --- The goal's ATNODE value identifies a specific node fact; a
 -- matching fact must still exist in memory with a known position.
@@ -31,7 +31,7 @@ end
 
 --- Constructor.
 -- @param agent the Agent the action is attached to
-function GotoNode:__init(agent)
+function FlytoNode:__init(agent)
 	Action.__init(self, agent, 3, {
 		-- preconditions
 		goap.Property(WS.ID.INAIR, true),
@@ -49,7 +49,7 @@ end
 -- agent's memory.
 -- @param goal the goal world state being planned for
 -- @return true when the goal's node fact exists
-function GotoNode:checkProceduralPreconditions(goal)
+function FlytoNode:checkProceduralPreconditions(goal)
 	local filter_func = is_desired_fact(
 		goal:get(WS.ID.ATNODE).value)
 	-- TODO: check for a path
@@ -58,7 +58,7 @@ end
 
 --- Route the agent to the goal's node fact; a direct route to the
 -- node's position approximates path finding for now.
-function GotoNode:enter()
+function FlytoNode:enter()
 	self.complete = Action.Result.CONTINUE
 	local plan = self.agent:getPlan()
 	local node = plan:getGoal():WS():get(WS.ID.ATNODE).value
@@ -98,8 +98,8 @@ function GotoNode:enter()
 	self.complete = Action.Result.SUCCESS
 end
 
-function GotoNode:isComplete()
+function FlytoNode:isComplete()
 	return self.complete
 end
 
-return GotoNode
+return FlytoNode

@@ -11,9 +11,9 @@ local Idle     = require("dct.ai.actions.Idle")
 local InAir    = require("dct.ai.actions.InAir")
 local Takeoff  = require("dct.ai.actions.Takeoff")
 local Land     = require("dct.ai.actions.Land")
-local GotoNodeType = require("dct.ai.actions.GotoNodeType")
-local GotoNode   = require("dct.ai.actions.GotoNode")
-local GotoTarget = require("dct.ai.actions.GotoTarget")
+local FlytoNodeType = require("dct.ai.actions.FlytoNodeType")
+local FlytoNode   = require("dct.ai.actions.FlytoNode")
+local FlytoTarget = require("dct.ai.actions.FlytoTarget")
 local A2ARefuel    = require("dct.ai.actions.A2ARefuel")
 
 --- Test the description table for the DCS "Air" attribute.
@@ -45,18 +45,18 @@ local function register()
 		appliesTo = is_aircraft,
 	})
 	Registry.register(Registry.KIND.ACTION, {
-		name = "GotoNodeType",
-		factory = GotoNodeType,
+		name = "FlytoNodeType",
+		factory = FlytoNodeType,
 		appliesTo = is_aircraft,
 	})
 	Registry.register(Registry.KIND.ACTION, {
-		name = "GotoNode",
-		factory = GotoNode,
+		name = "FlytoNode",
+		factory = FlytoNode,
 		appliesTo = is_aircraft,
 	})
 	Registry.register(Registry.KIND.ACTION, {
-		name = "GotoTarget",
-		factory = GotoTarget,
+		name = "FlytoTarget",
+		factory = FlytoTarget,
 		appliesTo = is_aircraft,
 	})
 	Registry.register(Registry.KIND.ACTION, {
@@ -74,8 +74,8 @@ return {
 	InAir        = InAir,
 	Takeoff      = Takeoff,
 	Land         = Land,
-	GotoNodeType = GotoNodeType,
-	GotoNode     = GotoNode,
-	GotoTarget   = GotoTarget,
+	FlytoNodeType = FlytoNodeType,
+	FlytoNode     = FlytoNode,
+	FlytoTarget   = FlytoTarget,
 	A2ARefuel    = A2ARefuel,
 }

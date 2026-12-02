@@ -369,7 +369,7 @@ describe("Agent group management", function()
 			actionnames[action.__clsname] = true
 		end
 		assert.is_true(actionnames.Idle)
-		assert.is_true(actionnames.GotoNode)
+		assert.is_true(actionnames.FlytoNode)
 		assert.is_nil(actionnames.InAir)
 		assert.is_nil(tracker:buildAgent(nil))
 	end)

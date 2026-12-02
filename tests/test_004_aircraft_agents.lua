@@ -1359,9 +1359,9 @@ describe("dct.ai.actions aircraft", function()
 	local InAir    = dactions.InAir
 	local Takeoff  = dactions.Takeoff
 	local Land     = dactions.Land
-	local GotoNodeType = dactions.GotoNodeType
-	local GotoNode   = dactions.GotoNode
-	local GotoTarget = dactions.GotoTarget
+	local FlytoNodeType = dactions.FlytoNodeType
+	local FlytoNode   = dactions.FlytoNode
+	local FlytoTarget = dactions.FlytoTarget
 	local A2ARefuel    = dactions.A2ARefuel
 	local Idle       = dactions.Idle
 
@@ -1433,15 +1433,15 @@ describe("dct.ai.actions aircraft", function()
 	it("orders follow the category bands", function()
 		local agent = mksimpleagent()
 
-		-- Start (Takeoff) < Move (GotoNode, GotoNodeType,
-		-- GotoTarget) < Terminal (A2ARefuel, Idle, Land); the
+		-- Start (Takeoff) < Move (FlytoNode, FlytoNodeType,
+		-- FlytoTarget) < Terminal (A2ARefuel, Idle, Land); the
 		-- planner sequences categories by order and chooses
 		-- within a category by preconditions and cost, so band
 		-- mates share one value
 		assert.is_equal(1, Takeoff(agent).order)
-		assert.is_equal(10, GotoNodeType(agent).order)
-		assert.is_equal(10, GotoNode(agent).order)
-		assert.is_equal(10, GotoTarget(agent).order)
+		assert.is_equal(10, FlytoNodeType(agent).order)
+		assert.is_equal(10, FlytoNode(agent).order)
+		assert.is_equal(10, FlytoTarget(agent).order)
 		assert.is_equal(100, A2ARefuel(agent).order)
 		assert.is_equal(100, Idle(agent).order)
 		assert.is_equal(100, Land(agent).order)
@@ -1648,7 +1648,7 @@ describe("dct.ai.actions aircraft", function()
 		end)
 	end)
 
-	describe("GotoNodeType", function()
+	describe("FlytoNodeType", function()
 		local function mkgoal(nodetype)
 			return Goal(goap.WorldState({
 				goap.Property(WS.ID.ATNODETYPE, nodetype),
@@ -1657,7 +1657,7 @@ describe("dct.ai.actions aircraft", function()
 
 		it("checks node-type facts procedurally", function()
 			local agent = mksimpleagent()
-			local g = GotoNodeType(agent)
+			local g = FlytoNodeType(agent)
 			local goal = mkgoal(NodeFact.TYPES.HOMEBASE)
 
 			assert.is_false(g:checkProceduralPreconditions(
@@ -1676,7 +1676,7 @@ describe("dct.ai.actions aircraft", function()
 			-- passes regardless, the valid fact stays in
 			-- memory)
 			local agent2 = mksimpleagent()
-			local g2 = GotoNodeType(agent2)
+			local g2 = FlytoNodeType(agent2)
 			local nopos = NodeFact("Tbilisi", 1,
 					       NodeFact.TYPES.HOMEBASE)
 			agent2:setFact(nil, nopos)
@@ -1696,7 +1696,7 @@ describe("dct.ai.actions aircraft", function()
 			agent:setPlan({ getGoal = function()
 				return goal end, })
 
-			local g = GotoNodeType(agent)
+			local g = FlytoNodeType(agent)
 			g:enter()
 			assert.is_equal(Action.Result.SUCCESS,
 					g:isComplete())
@@ -1719,13 +1719,13 @@ describe("dct.ai.actions aircraft", function()
 			agent:setPlan({ getGoal = function()
 				return goal end, })
 
-			local g = GotoNodeType(agent)
+			local g = FlytoNodeType(agent)
 			g:enter()
 			assert.is_equal(Action.Result.FAIL, g:isComplete())
 		end)
 	end)
 
-	describe("GotoNode", function()
+	describe("FlytoNode", function()
 		it("checks the goal's node fact procedurally", function()
 			local agent = mksimpleagent()
 			local fact = NodeFact("tanker-1", 1,
@@ -1735,7 +1735,7 @@ describe("dct.ai.actions aircraft", function()
 				goap.Property(WS.ID.ATNODE, fact),
 			}))
 
-			local m = GotoNode(agent)
+			local m = FlytoNode(agent)
 			assert.is_false(m:checkProceduralPreconditions(
 				goal:WS()))
 
@@ -1768,7 +1768,7 @@ describe("dct.ai.actions aircraft", function()
 			agent:setPlan({ getGoal = function()
 				return goal end, })
 
-			local m = GotoNode(agent)
+			local m = FlytoNode(agent)
 			m:enter()
 			assert.is_equal(Action.Result.SUCCESS,
 					m:isComplete())
@@ -1793,13 +1793,13 @@ describe("dct.ai.actions aircraft", function()
 			agent:setPlan({ getGoal = function()
 				return goal end, })
 
-			local m = GotoNode(agent)
+			local m = FlytoNode(agent)
 			m:enter()
 			assert.is_equal(Action.Result.FAIL, m:isComplete())
 		end)
 	end)
 
-	describe("GotoTarget", function()
+	describe("FlytoTarget", function()
 		local CharacterFact = require("dct.objects.CharacterFact")
 
 		it("checks the goal's character fact procedurally",
@@ -1811,7 +1811,7 @@ describe("dct.ai.actions aircraft", function()
 				goap.Property(WS.ID.ATTARGET, "tanker-1"),
 			}))
 
-			local m = GotoTarget(agent)
+			local m = FlytoTarget(agent)
 			assert.is_false(m:checkProceduralPreconditions(
 				goal:WS()))
 
@@ -1843,12 +1843,12 @@ describe("dct.ai.actions aircraft", function()
 			agent:setPlan({ getGoal = function()
 				return goal end, })
 
-			local m = GotoTarget(agent)
+			local m = FlytoTarget(agent)
 			m:enter()
 			assert.is_equal(Action.Result.SUCCESS,
 					m:isComplete())
 
-			-- GotoTarget feeds no terminal action; the
+			-- FlytoTarget feeds no terminal action; the
 			-- destination desc key must stay untouched
 			assert.is_nil(agent:getDescKey("destination"))
 
@@ -1869,7 +1869,7 @@ describe("dct.ai.actions aircraft", function()
 			agent:setPlan({ getGoal = function()
 				return goal end, })
 
-			local m = GotoTarget(agent)
+			local m = FlytoTarget(agent)
 			m:enter()
 			assert.is_equal(Action.Result.FAIL, m:isComplete())
 		end)
@@ -1967,7 +1967,7 @@ describe("dct.ai.actions aircraft", function()
 			r:enter()
 
 			-- outside the 5NM join-up range: no task is
-			-- commanded, the GotoTarget route keeps flying
+			-- commanded, the FlytoTarget route keeps flying
 			assert.is_equal(Action.Result.CONTINUE,
 					r:isComplete())
 			local grp = groups_byname["alpha"]
@@ -2049,7 +2049,7 @@ describe("dct.ai.actions aircraft", function()
 			local grp = groups_byname["alpha"]
 
 			-- outside the join-up range and below target:
-			-- CONTINUE and the GotoTarget route keeps flying
+			-- CONTINUE and the FlytoTarget route keeps flying
 			agent:setFact(Fact.KEYS.FUEL, ValueFact(0.5, 1))
 			assert.is_equal(Action.Result.CONTINUE,
 					r:isComplete())
@@ -2219,8 +2219,8 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 		agent:addAction("Idle")
 		agent:addAction("Takeoff")
 		agent:addAction("Land")
-		agent:addAction("GotoNodeType")
-		agent:addAction("GotoNode")
+		agent:addAction("FlytoNodeType")
+		agent:addAction("FlytoNode")
 		agent:addGoal("Idle")
 		agent:addGoal("RTB")
 		agent:setup()
@@ -2284,12 +2284,12 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 			agent:getPlan():getGoal():isa(dgoals.Idle))
 
 		-- the planner's sequence for the RTB goal world state is
-		-- strictly Move (GotoNodeType) then Terminal (Land)
+		-- strictly Move (FlytoNodeType) then Terminal (Land)
 		local goap = require("dcsext.containers.goap")
 		local _, actions = goap.find_plan(agent:graph(),
 			agent:WS(), RTB():WS(), nil, nil, true)
 		assert.is_equal(2, #actions)
-		assert.is_true(actions[1]:isa(dactions.GotoNodeType))
+		assert.is_true(actions[1]:isa(dactions.FlytoNodeType))
 		assert.is_true(actions[2]:isa(dactions.Land))
 
 		-- burn the fuel below bingo; the sensor refreshes the
@@ -2483,9 +2483,9 @@ describe("dct.systems.AgentTracker", function()
 		assert.is_true(actionnames.Idle)
 		assert.is_true(actionnames.Takeoff)
 		assert.is_true(actionnames.Land)
-		assert.is_true(actionnames.GotoNodeType)
-		assert.is_true(actionnames.GotoNode)
-		assert.is_true(actionnames.GotoTarget)
+		assert.is_true(actionnames.FlytoNodeType)
+		assert.is_true(actionnames.FlytoNode)
+		assert.is_true(actionnames.FlytoTarget)
 		assert.is_nil(actionnames.InAir)
 		assert.is_nil(actionnames.A2ARefuel)
 
@@ -2790,7 +2790,7 @@ describe("dct.systems.AgentTracker", function()
 		-- A2ARefuel plan immediately (a fresh agent has no
 		-- plan, so the Planning sensor scores once without
 		-- waiting for its cadence); the adoption entered
-		-- GotoTarget, the route is on the controller, and the
+		-- FlytoTarget, the route is on the controller, and the
 		-- terminal action is queued behind it
 		local plan = agent:getPlan()
 		assert.is_not_nil(plan)

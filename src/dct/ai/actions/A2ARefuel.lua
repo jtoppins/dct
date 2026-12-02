@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: LGPL-3.0
 
 --- A2ARefuel action. Waits for the receiver to close to join-up range
--- on the GotoTarget route, then commands the parameterless DCS
+-- on the FlytoTarget route, then commands the parameterless DCS
 -- Refueling task against the tanker the goal names via ATTARGET, and
 -- completes once the agent's fuel fact reaches the refuel target,
 -- holding formation on the tanker while the agent replans.
@@ -24,7 +24,7 @@ local A2ARefuel = class("A2ARefuel", Action)
 local HOLD_POS = { x = 1852, y = 152.4, z = -152.4, }
 
 -- Join-up range for the Refueling task. The in-range threshold is
--- terminal-action policy: the GotoX move actions complete when the
+-- terminal-action policy: the FlytoX move actions complete when the
 -- route is commanded, so each terminal action picks its own range
 -- (5NM here, a future attack action may use 40NM).
 local JOINUP_DIST = 9300 -- 5NM in meters
@@ -54,7 +54,7 @@ end
 -- tanker fact must still be in memory: a fact that left memory fails
 -- the action, so the plan replans instead of tasking against a
 -- stale point. Nothing is commanded while the receiver has no live
--- position or is still outside the range, so the GotoTarget route
+-- position or is still outside the range, so the FlytoTarget route
 -- keeps flying. A nil tanker (an isComplete() poll before enter())
 -- is a no-op.
 -- @param action this action instance
@@ -134,7 +134,7 @@ function A2ARefuel:checkProceduralPreconditions(goal)
 	return false
 end
 
---- Snapshot the tanker fact position and leave the GotoTarget route
+--- Snapshot the tanker fact position and leave the FlytoTarget route
 -- in place: no tasking is commanded here. The Refueling task is
 -- commanded from isComplete(), once the receiver has closed to the
 -- join-up range of the snapshot, where setTask semantics replace the
@@ -163,7 +163,7 @@ end
 -- first, so an agent already at the refuel target completes without
 -- needing to close; otherwise the parameterless Refueling task is
 -- commanded once, on the first poll inside the join-up range, and
--- the GotoTarget route keeps flying until then. On the SUCCESS
+-- the FlytoTarget route keeps flying until then. On the SUCCESS
 -- transition only (detected against the previous result so the
 -- formation hold fires exactly once) the Follow hold is commanded on
 -- the tanker group, when it still exists. A FAIL from enter, or from

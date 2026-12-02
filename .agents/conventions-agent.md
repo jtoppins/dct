@@ -41,12 +41,12 @@ Context for any session or subagent designing `dct.ai` components
   case managed by the planner — the planner does not want to be idle —
   so `Agent:replan()` clearing IDLE is sanctioned planner behavior.
 - Action order values follow category bands: Start (Takeoff) → Move
-  (GotoNode, GotoNodeType, GotoTarget) → Terminal Action (A2ARefuel,
+  (FlytoNode, FlytoNodeType, FlytoTarget) → Terminal Action (A2ARefuel,
   Idle, Land).
   The planner sequences categories by order and chooses within a
   category by preconditions and cost (band mates share one order
   value; they are alternatives in a plan, never sequence steps).
-- GotoX move actions are command-phase: `enter()` issues the route
+- FlytoX move actions are command-phase: `enter()` issues the route
   and `isComplete()` reports SUCCESS immediately. The in-range
   threshold belongs to the terminal action, which varies by purpose
   (Land's approach distance, A2ARefuel's 5NM join-up, a future attack
