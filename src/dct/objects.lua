@@ -3,7 +3,8 @@
 --- objects - DCT Object classes.
 -- Namespace aggregating the objects submodules:
 --
--- * 'Attribute` - associates a value with a confidence factor
+-- * `Attribute` - associates a value with a confidence factor
+-- * `CharacterFact` - represents a character memory fact
 -- * `EventFact` - represents an event memory fact
 -- * `GoalFact` - represents a goal memory fact
 -- * `NodeFact` - represents a location (aka node) memory fact
@@ -15,6 +16,9 @@ local _t = {}
 
 --- A value associated with a confidence factor.
 _t.Attribute = require(pkgname..".Attribute")
+
+--- A fact describing a known character (agent name and DCS type).
+_t.CharacterFact = require(pkgname..".CharacterFact")
 
 --- A fact recording a DCT event.
 _t.EventFact = require(pkgname..".EventFact")

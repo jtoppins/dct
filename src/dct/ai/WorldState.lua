@@ -16,6 +16,7 @@ WorldState.ID = {
 	["HEALTH"]         = "health",         -- <enum> WS.Health
 	["ATNODE"]         = "atNode",         -- <node fact>
 	["ATNODETYPE"]     = "atNodeType",     -- <enum>
+	["ATTARGET"]       = "atTarget",       -- <agent-name>, -1 until set
 	["STANCE"]         = "stance",         -- <enum>
 	["REACTEDTOEVENT"] = "reactedToEvent", -- <event-id>
 }
@@ -61,6 +62,8 @@ function WorldState.createAll()
 			val = NodeFact.TYPES.INVALID
 		elseif v == WorldState.ID.ATNODETYPE then
 			val = NodeFact.TYPES.INVALID
+		elseif v == WorldState.ID.ATTARGET then
+			val = -1
 		end
 		ws:add(goap.Property(v, val))
 	end

@@ -149,6 +149,74 @@ describe("dct.event", function()
 	end)
 end)
 
+describe("dct.objects.CharacterFact", function()
+	it("registers the CHARACTER fact type and GIVEABLEFUEL key",
+	function()
+		local Fact = require("dct.interfaces.Fact")
+
+		assert.is_equal("giveablefuel", Fact.KEYS.GIVEABLEFUEL)
+		assert.is_not_nil(Fact.TYPES.CHARACTER)
+
+		-- type enum values must stay unique so tblkey
+		-- validation and __tostring keep resolving
+		local seen = {}
+		for _, v in pairs(Fact.TYPES) do
+			assert.is_nil(seen[v])
+			seen[v] = true
+		end
+	end)
+
+	it("exports the class from the objects package", function()
+		local objects = require("dct.objects")
+		local CharacterFact = require("dct.objects.CharacterFact")
+
+		assert.is_equal(CharacterFact, objects.CharacterFact)
+	end)
+
+	it("wraps the agent name and DCS type in attributes",
+	function()
+		local Fact     = require("dct.interfaces.Fact")
+		local Attribute = require("dct.objects.Attribute")
+		local CharacterFact = require("dct.objects.CharacterFact")
+
+		local fact = CharacterFact("tanker-1", 0.8, "KC-135")
+
+		assert.is_true(fact:isa(Fact))
+		assert.is_true(fact:isa(CharacterFact))
+		assert.is_equal(Fact.TYPES.CHARACTER, fact.type)
+		assert.is_true(fact.object:isa(Attribute))
+		assert.is_equal("tanker-1", fact.object.value)
+		assert.is_equal(0.8, fact.object.confidence)
+		assert.is_true(fact.objtype:isa(Attribute))
+		assert.is_equal("KC-135", fact.objtype.value)
+		-- position/owner are set at build time, never at
+		-- construction (mirrors build_homebase_fact)
+		assert.is_nil(fact.position)
+		assert.is_nil(fact.owner)
+	end)
+
+	it("validates its constructor arguments", function()
+		local CharacterFact = require("dct.objects.CharacterFact")
+
+		assert.has_error(function()
+			CharacterFact(nil, 0.8, "KC-135")
+		end)
+		assert.has_error(function()
+			CharacterFact("tanker-1", 0.8, nil)
+		end)
+	end)
+end)
+
+describe("dct.ai.WorldState", function()
+	it("defines the ATTARGET symbol with an invalid default",
+	function()
+		assert.is_equal("atTarget", WS.ID.ATTARGET)
+
+		local ws = WS.createAll()
+		assert.is_equal(-1, ws:get(WS.ID.ATTARGET).value)
+	end)
+end)
+
 describe("dct.ai.utils", function()
 	local vector = require("dcsext.vector")
 	local NodeFact = require("dct.objects.NodeFact")
