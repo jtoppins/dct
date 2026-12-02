@@ -83,7 +83,17 @@ starting work:
   with verifiable checks instead of implying tracker updates.
 - On multi-session feature work, write the approved plan and its
   deviation ledger to a durable handoff file before implementation
-  begins, so a session restart can resume the work.
+  begins, so a session restart can resume the work. Write it out as
+  soon as the design freezes - not only when asked; a plan that exists
+  only in conversation is not a handoff.
+- State the execution model (single-session sequential vs. delegated
+  waves) in the first plan draft as a decision to surface, not a
+  default; derive the wave structure from the dependency graph once the
+  design settles.
+- In delegation waves, files more than one coder would need (shared
+  test files, registry wrappers) are parent-owned and written
+  tests-first one wave at a time; coders get strictly disjoint file
+  sets within a wave.
 - Treat untracked files and staged WIP as user work: leave them untouched
   and call them out.
 - Feature branches off the current working branch; merge back with
