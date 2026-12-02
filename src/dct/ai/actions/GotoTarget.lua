@@ -5,6 +5,9 @@
 -- name; the target's character fact is looked up directly in memory
 -- under that name. Unlike GotoNode it records no destination desc
 -- key, so no terminal action inherits this route.
+-- Like every GotoX action this completes when the route has been
+-- commanded, not on arrival: the in-range threshold belongs to the
+-- terminal action, which varies by purpose (5NM rejoin, 40NM attack).
 -- @classmod dct.ai.actions.GotoTarget
 
 local class   = require("dcsext.class")

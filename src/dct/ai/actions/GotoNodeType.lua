@@ -3,6 +3,9 @@
 --- GotoNodeType action. Routes the agent to the best node fact of the
 -- goal's requested node type and records it as the agent's
 -- destination, for a follow-on action (e.g. Land) to consume.
+-- Like every GotoX action this completes when the route has been
+-- commanded, not on arrival: the in-range threshold belongs to the
+-- terminal action, which varies by purpose (5NM rejoin, 40NM attack).
 -- @classmod dct.ai.actions.GotoNodeType
 
 local class  = require("dcsext.class")

@@ -1941,8 +1941,14 @@ describe("dct.ai.actions aircraft", function()
 				goal:WS()))
 		end)
 
-		it("captures the Refueling task on enter", function()
-			local agent = mksimpleagent()
+		it("waits for join-up before commanding Refueling",
+		function()
+			local z = 0
+			local recv = mkunit("r1", { inair = true, })
+			function recv:getPoint()
+				return { x = 0, y = 5000, z = z, }
+			end
+			local agent = mksimpleagent(nil, { recv, })
 			local fact = CharacterFact("tanker-1", 1, "KC-135")
 			fact.position = vector.Vec3.new(0, 5000, 20000)
 			agent:setFact("tanker-1", fact)
@@ -1959,17 +1965,29 @@ describe("dct.ai.actions aircraft", function()
 
 			local r = A2ARefuel(agent)
 			r:enter()
+
+			-- outside the 5NM join-up range: no task is
+			-- commanded, the GotoTarget route keeps flying
 			assert.is_equal(Action.Result.CONTINUE,
 					r:isComplete())
-
-			-- the Refueling task replaces the GotoTarget
-			-- route on the receiver's controller
 			local grp = groups_byname["alpha"]
+			assert.is_equal(0, #grp._ctrl.settasks)
+
+			-- the receiver closes: the Refueling task replaces
+			-- the route on the receiver's controller
+			z = 19000
+			assert.is_equal(Action.Result.CONTINUE,
+					r:isComplete())
 			assert.is_equal(1, #grp._ctrl.settasks)
 			assert.is_equal("Refueling",
 				grp._ctrl.settasks[1].id)
 			-- the tanker's controller is untouched
 			assert.is_equal(0, #tgrp._ctrl.settasks)
+
+			-- the task is commanded exactly once
+			assert.is_equal(Action.Result.CONTINUE,
+					r:isComplete())
+			assert.is_equal(1, #grp._ctrl.settasks)
 		end)
 
 		it("fails on enter when the tanker fact is missing",
@@ -2002,7 +2020,12 @@ describe("dct.ai.actions aircraft", function()
 
 		it("follows the tanker once on the success transition",
 		function()
-			local agent = mksimpleagent()
+			local z = 0
+			local recv = mkunit("r1", { inair = true, })
+			function recv:getPoint()
+				return { x = 0, y = 5000, z = z, }
+			end
+			local agent = mksimpleagent(nil, { recv, })
 			agent:setDescKey("refuelpct", 0.85)
 			local fact = CharacterFact("tanker-1", 1, "KC-135")
 			fact.position = vector.Vec3.new(0, 5000, 20000)
@@ -2025,8 +2048,15 @@ describe("dct.ai.actions aircraft", function()
 			r:enter()
 			local grp = groups_byname["alpha"]
 
-			-- below target: CONTINUE, no follow task
+			-- outside the join-up range and below target:
+			-- CONTINUE and the GotoTarget route keeps flying
 			agent:setFact(Fact.KEYS.FUEL, ValueFact(0.5, 1))
+			assert.is_equal(Action.Result.CONTINUE,
+					r:isComplete())
+			assert.is_equal(0, #grp._ctrl.settasks)
+
+			-- the receiver closes: Refueling replaces the route
+			z = 19000
 			assert.is_equal(Action.Result.CONTINUE,
 					r:isComplete())
 			assert.is_equal(1, #grp._ctrl.settasks)
@@ -2052,7 +2082,12 @@ describe("dct.ai.actions aircraft", function()
 
 		it("succeeds without the hold when the tanker is gone",
 		function()
-			local agent = mksimpleagent()
+			local z = 0
+			local recv = mkunit("r1", { inair = true, })
+			function recv:getPoint()
+				return { x = 0, y = 5000, z = z, }
+			end
+			local agent = mksimpleagent(nil, { recv, })
 			agent:setDescKey("refuelpct", 0.85)
 			local fact = CharacterFact("tanker-1", 1, "KC-135")
 			fact.position = vector.Vec3.new(0, 5000, 20000)
@@ -2071,14 +2106,50 @@ describe("dct.ai.actions aircraft", function()
 			local r = A2ARefuel(agent)
 			r:enter()
 
+			-- close with the tanker so Refueling is commanded
+			z = 19000
+			assert.is_equal(Action.Result.CONTINUE,
+					r:isComplete())
+			local grp = groups_byname["alpha"]
+			assert.is_equal(1, #grp._ctrl.settasks)
+
 			-- the tanker leaves the world before the
 			-- action completes: skip the hold, still succeed
 			groups_byname["tanker-1"] = nil
 			agent:setFact(Fact.KEYS.FUEL, ValueFact(0.9, 1))
 			assert.is_equal(Action.Result.SUCCESS,
 					r:isComplete())
-			local grp = groups_byname["alpha"]
 			assert.is_equal(1, #grp._ctrl.settasks)
+		end)
+
+		it("fails when the tanker fact leaves memory before join-up",
+		function()
+			local recv = mkunit("r1", { inair = true, })
+			local agent = mksimpleagent(nil, { recv, })
+			local fact = CharacterFact("tanker-1", 1, "KC-135")
+			fact.position = vector.Vec3.new(0, 5000, 20000)
+			agent:setFact("tanker-1", fact)
+
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATTARGET, "tanker-1"),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local r = A2ARefuel(agent)
+			r:enter()
+
+			-- the tanker fact retires while the receiver is
+			-- still closing: fail instead of tasking against
+			-- a stale point
+			agent:deleteFacts(function(f, key)
+				return f == fact and key == "tanker-1"
+			end)
+			assert.is_equal(Action.Result.FAIL, r:isComplete())
+
+			-- FAIL is final even when the fuel fact is high
+			agent:setFact(Fact.KEYS.FUEL, ValueFact(0.9, 1))
+			assert.is_equal(Action.Result.FAIL, r:isComplete())
 		end)
 	end)
 end)
@@ -2661,8 +2732,11 @@ describe("dct.systems.AgentTracker", function()
 				return { svc, }
 			end
 
-		-- the receiver: a low-fuel Refuelable group
+		-- the receiver: a low-fuel Refuelable group; rz
+		-- tracks the receiver's position so the test can
+		-- close the distance to the tanker mid-run
 		local rgrp
+		local rz = 0
 		local r1 = mkunit("r1", {
 			fuel = 0.5, inair = true,
 			desc = { attributes = { Air = true,
@@ -2670,6 +2744,9 @@ describe("dct.systems.AgentTracker", function()
 					       Refuelable = true, }, }, })
 		function r1:getGroup()
 			return rgrp
+		end
+		function r1:getPoint()
+			return { x = 0, y = 5000, z = rz, }
 		end
 		rgrp = mkgroup("receiver", 2, { r1, })
 		groups_byname["receiver"] = rgrp
@@ -2723,18 +2800,28 @@ describe("dct.systems.AgentTracker", function()
 		assert.is_true(plan.actionq:peekhead():isa(
 			dactions.A2ARefuel))
 
-		-- the next tick enters A2ARefuel: the Refueling task
-		-- replaces the route
+		-- the next tick enters A2ARefuel, but the receiver
+		-- is still 30km from the tanker: the route must keep
+		-- flying and no Refueling task is commanded
 		dcsem.setTime(190)
 		agent:update()
-		assert.is_equal(2, #rgrp._ctrl.settasks)
-		assert.is_equal("Refueling", rgrp._ctrl.settasks[2].id)
+		assert.is_equal(1, #rgrp._ctrl.settasks)
+		assert.is_equal("Mission", rgrp._ctrl.settasks[1].id)
 
-		-- an expiry with fuel still low: the action keeps
+		-- an expiry with fuel still low and the receiver
+		-- still outside the join-up range: the action keeps
 		-- waiting, commanding nothing new
 		dcsem.setTime(400)
 		agent:update()
+		assert.is_equal(1, #rgrp._ctrl.settasks)
+
+		-- the receiver closes to within 5NM of the tanker:
+		-- only now does the Refueling task replace the route
+		rz = 29000
+		dcsem.setTime(410)
+		agent:update()
 		assert.is_equal(2, #rgrp._ctrl.settasks)
+		assert.is_equal("Refueling", rgrp._ctrl.settasks[2].id)
 
 		-- the receiver tanks up; the fuel fact refreshes at
 		-- the Aircraft expiry and the action completes with

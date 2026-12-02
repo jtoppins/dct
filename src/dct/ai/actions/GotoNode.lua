@@ -4,6 +4,9 @@
 -- names via the ATNODE world state symbol and records the node fact
 -- as the agent's destination. Derived from GotoNodeType's structure;
 -- exists in no attic branch.
+-- Like every GotoX action this completes when the route has been
+-- commanded, not on arrival: the in-range threshold belongs to the
+-- terminal action, which varies by purpose (5NM rejoin, 40NM attack).
 -- @classmod dct.ai.actions.GotoNode
 
 local class   = require("dcsext.class")

@@ -46,6 +46,11 @@ Context for any session or subagent designing `dct.ai` components
   The planner sequences categories by order and chooses within a
   category by preconditions and cost (band mates share one order
   value; they are alternatives in a plan, never sequence steps).
+- GotoX move actions are command-phase: `enter()` issues the route
+  and `isComplete()` reports SUCCESS immediately. The in-range
+  threshold belongs to the terminal action, which varies by purpose
+  (Land's approach distance, A2ARefuel's 5NM join-up, a future attack
+  action's 40NM), so move actions never wait for arrival.
 - The tracked group set is frozen by `Agent:setup()`: `addGroup`
   asserts after setup, mirroring the component lock. `removeGroup`
   stays available for dead-group bookkeeping.
