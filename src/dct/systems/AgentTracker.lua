@@ -6,14 +6,18 @@
 -- also the dispatcher: onEvent routes relevant DCS events to the
 -- tracked agents (by the event's initiator/target/place objects)
 -- before the tracker's own handlers process the event, and DCT death
--- events remove the dead agent. Agents are stored by group name;
--- their periodic update functions are run from here.
+-- events remove the dead agent. Refuelable agents additionally get
+-- the A2ARefuel action and the FindTanker sensor, composed through
+-- a closure spec that injects the tracker's name-to-agent lookup.
+-- Agents are stored by group name; their periodic update functions
+-- are run from here.
 -- @classmod dct.systems.AgentTracker
 
 local class = require("dcsext.class")
 local Command = require("dcsext.interfaces.Command")
 local EventHandler = require("dcsext.interfaces.EventHandler")
 local Agent = require("dct.ai.Agent")
+local FindTanker = require("dct.ai.sensors.FindTanker")
 local utils = require("dct.ai.utils")
 local dctevent = require("dct.event")
 
@@ -111,8 +115,14 @@ function AgentTracker:isGrpValid(grp)
 	return false
 end
 
---- An Agent object is composed of a lot of subcomponents, this method
--- provides a custom way of constructing the Agent object.
+--- An Agent object is composed of a lot of subcomponents; this
+-- method provides a custom way of constructing the Agent object.
+-- It composes the Aircraft and Planning sensors, the aircraft
+-- action set (including GotoTarget), and the Idle/RTB goals;
+-- Refuelable agents additionally get the A2ARefuel action and the
+-- FindTanker sensor, injected with the tracker's name-to-agent
+-- lookup through a closure spec so dct.ai never requires
+-- dct.systems.
 -- @param grp the DCS group reference
 -- @return an Agent instance, or nil if grp is nil
 function AgentTracker:buildAgent(grp)
@@ -128,13 +138,23 @@ function AgentTracker:buildAgent(grp)
 	agent:addAction("Land")
 	agent:addAction("GotoNodeType")
 	agent:addAction("GotoNode")
+	agent:addAction("GotoTarget")
 	if agent:hasAttribute("Refuelable") then
 		agent:addAction("A2ARefuel")
+		-- FindTanker has a non-generic constructor: the closure
+		-- spec injects a narrow name-to-agent lookup over the
+		-- tracker's agent set, so dct.ai never requires
+		-- dct.systems. The lookup is resolved at composition
+		-- time, not capture time, so a tanker spawned later is
+		-- found on a later FindTanker pass.
+		agent:addSensor(function(a)
+			return FindTanker(a, function(n)
+				return self._agents[n]
+			end)
+		end)
 	end
 	agent:addGoal("Idle")
 	agent:addGoal("RTB")
-	-- TODO: compose the A2ARefuel goal here once a tanker node
-	-- exists; no tanker nodes are produced yet.
 	agent:setup()
 	return agent
 end

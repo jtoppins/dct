@@ -4,7 +4,8 @@
 -- Loading the module auto-registers the built-in goals with the global
 -- Registry. The exported `register` hook re-registers them after a
 -- `Registry.reset()`; this is intended for tests. A2ARefuel is
--- exported but not registered (see the register comment).
+-- exported but not registered: the FindTanker sensor composes it
+-- per receiver agent at runtime (see the register comment).
 -- @module dct.ai.goals
 
 local Registry = require("dct.ai.Registry")
@@ -13,11 +14,13 @@ local RTB      = require("dct.ai.goals.RTB")
 local A2ARefuel = require("dct.ai.goals.A2ARefuel")
 
 --- Register the built-in goals with the global Registry.
--- A2ARefuel is intentionally NOT registered: its factory would be
--- invoked with the Agent bound as the tanker `node` (nothing produces
--- tanker nodes yet). It stays exported for direct construction;
--- registration returns together with tanker-node composition and an
--- agent-compatible factory.
+-- A2ARefuel is intentionally NOT registered: its constructor takes
+-- the tanker agent name, which a Registry factory invoked with only
+-- the Agent cannot supply. It stays exported for direct
+-- construction, and the goal is composed at runtime, per receiver
+-- agent, by the FindTanker sensor (dct.ai.sensors); composition is
+-- sensor-driven, so a static load-time registration remains
+-- inappropriate.
 local function register()
 	Registry.register(Registry.KIND.GOAL, {
 		name = "Idle",

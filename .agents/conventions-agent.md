@@ -41,7 +41,8 @@ Context for any session or subagent designing `dct.ai` components
   case managed by the planner — the planner does not want to be idle —
   so `Agent:replan()` clearing IDLE is sanctioned planner behavior.
 - Action order values follow category bands: Start (Takeoff) → Move
-  (GotoNode, GotoNodeType) → Terminal Action (A2ARefuel, Idle, Land).
+  (GotoNode, GotoNodeType, GotoTarget) → Terminal Action (A2ARefuel,
+  Idle, Land).
   The planner sequences categories by order and chooses within a
   category by preconditions and cost (band mates share one order
   value; they are alternatives in a plan, never sequence steps).

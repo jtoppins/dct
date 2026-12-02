@@ -965,6 +965,388 @@ describe("dct.ai.sensors.Aircraft", function()
 	end)
 end)
 
+describe("dct.ai.sensors.FindTanker", function()
+	local Fact         = require("dct.interfaces.Fact")
+	local ValueFact     = require("dct.objects.ValueFact")
+	local A2ARefuelGoal = require("dct.ai.goals.A2ARefuel")
+	local vector        = require("dcsext.vector")
+
+	local groups_byname
+	local orig_getbyname
+	local orig_getdescbyname
+	local orig_serviceproviders
+	local providers
+	local servicecalls
+	local tankeragents
+
+	before_each(function()
+		groups_byname = {}
+		orig_getbyname = Group.getByName
+		Group.getByName = function(name)
+			return groups_byname[name]
+		end
+		orig_getdescbyname = Unit.getDescByName
+		Unit.getDescByName = function()
+			return { Kmax = 2, fuelMassMax = 3000, }
+		end
+		providers = {}
+		servicecalls = {}
+		orig_serviceproviders = coalition.getServiceProviders
+		coalition.getServiceProviders = function(side, service)
+			servicecalls[#servicecalls + 1] = {
+				side, service, }
+			return providers
+		end
+		tankeragents = {}
+	end)
+
+	after_each(function()
+		Group.getByName = orig_getbyname
+		Unit.getDescByName = orig_getdescbyname
+		coalition.getServiceProviders = orig_serviceproviders
+	end)
+
+	-- a fake controlling agent for a tanker; carries only the
+	-- giveable-fuel fact the mass-balance gate reads
+	local function mktankeragent(name, giveable)
+		local agent = Agent(name, 2)
+		agent:setFact(Fact.KEYS.GIVEABLEFUEL,
+			      ValueFact(giveable, 1))
+		tankeragents[name] = agent
+		return agent
+	end
+
+	-- fake service-list unit backed by a fake tanker group;
+	-- mutating _opts moves the unit, the _ fields toggle its
+	-- state exactly like mkunit fakes elsewhere in this file
+	local function mkserviceunit(grpname, opts)
+		opts = opts or {}
+		local grp = { _name = grpname, }
+		function grp:getName()
+			return grp._name
+		end
+		local uopts = {
+			type  = opts.type or "KC-135",
+			x     = opts.x,
+			y     = opts.y,
+			z     = opts.z,
+			inair = opts.inair,
+			exist = opts.exist,
+			life  = opts.life,
+		}
+		local u = mkunit(grpname.."-1", uopts)
+		u._opts = uopts
+		function u:getGroup()
+			return grp
+		end
+		return u
+	end
+
+	-- receiver agent composed the way the AgentTracker will:
+	-- the FindTanker sensor via a closure spec carrying a
+	-- narrow name-to-agent lookup
+	local function mkreceiver(units)
+		local FindTanker = require("dct.ai.sensors.FindTanker")
+		local grp = mkgroup("receiver", 2, units)
+		groups_byname["receiver"] = grp
+		local agent = Agent.fromGroup(grp)
+		agent:setDescKey("refuelpct", 0.85)
+		agent:addSensor(function(a)
+			return FindTanker(a, function(n)
+				return tankeragents[n]
+			end)
+		end)
+		agent:setup()
+		return agent
+	end
+
+	-- the receiver's single A2ARefuel goal, when one is composed
+	local function refuelgoal(agent)
+		for _, goal in ipairs(agent:goals()) do
+			if goal:isa(A2ARefuelGoal) then
+				return goal
+			end
+		end
+		return nil
+	end
+
+	-- receiver with one live unit short of the refuel target;
+	-- its deficit is (0.85-0.5)*3000 = 1050 kg
+	local function mkrefuelreceiver()
+		return mkreceiver({
+			mkunit("r1", { fuel = 0.5, inair = true, }),
+		})
+	end
+
+	it("composes one fact and goal for the nearest usable tanker",
+	function()
+		mktankeragent("tanker-far", 5000)
+		mktankeragent("tanker-near", 5000)
+
+		-- a multi-ship tanker group yields one fact
+		local grp = { _name = "tanker-near", }
+		function grp:getName()
+			return grp._name
+		end
+		local function mkship(uopts)
+			local u = mkunit("tanker-near-ship", uopts)
+			function u:getGroup()
+				return grp
+			end
+			return u
+		end
+		providers = {
+			mkserviceunit("tanker-far", {
+				z = 50000, inair = true, }),
+			mkship({ type = "KC-135", x = 0, y = 5000,
+				 z = 10000, inair = true, }),
+			mkship({ type = "KC-135", z = 10000,
+				 inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkrefuelreceiver()
+
+		-- discovery queried the receiver's coalition for
+		-- tanker services
+		assert.is_equal(1, #servicecalls)
+		assert.is_equal(2, servicecalls[1][1])
+		assert.is_equal(coalition.service.TANKER,
+				servicecalls[1][2])
+
+		-- one character fact keyed by the tanker agent name;
+		-- the first unit of the group supplies the position
+		local fact = agent:getFact("tanker-near")
+		assert.is_not_nil(fact)
+		assert.is_equal("tanker-near", fact.object.value)
+		assert.is_equal("KC-135", fact.objtype.value)
+		assert.are_same(vector.Vec3.new(0, 5000, 10000),
+				fact.position)
+		assert.is_nil(agent:getFact("tanker-far"))
+
+		-- exactly one A2ARefuel goal, targeting the near
+		-- tanker
+		local goals = {}
+		for _, g in ipairs(agent:goals()) do
+			if g:isa(A2ARefuelGoal) then
+				goals[#goals + 1] = g
+			end
+		end
+		assert.is_equal(1, #goals)
+		assert.is_equal("tanker-near",
+			goals[1]:WS():get(WS.ID.ATTARGET).value)
+	end)
+
+	it("skips dry, grounded, dead, and player tankers", function()
+		-- dry: giveable below the receiver's 1050 kg deficit
+		mktankeragent("tanker-dry", 500)
+		mktankeragent("tanker-ground", 5000)
+		mktankeragent("tanker-dead", 5000)
+		-- player-flown: no controlling agent in the lookup
+		providers = {
+			mkserviceunit("tanker-dry", {
+				z = 10000, inair = true, }),
+			mkserviceunit("tanker-ground", {
+				z = 10000, inair = false, }),
+			mkserviceunit("tanker-dead", {
+				z = 10000, inair = true, life = 0, }),
+			mkserviceunit("tanker-player", {
+				z = 10000, inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkrefuelreceiver()
+
+		assert.is_nil(agent:getFact("tanker-dry"))
+		assert.is_nil(agent:getFact("tanker-ground"))
+		assert.is_nil(agent:getFact("tanker-dead"))
+		assert.is_nil(agent:getFact("tanker-player"))
+		assert.is_nil(refuelgoal(agent))
+	end)
+
+	it("accepts a tanker at the giveable boundary", function()
+		-- giveable exactly equals the receiver's deficit
+		mktankeragent("tanker-1", 1050)
+		providers = {
+			mkserviceunit("tanker-1", {
+				z = 10000, inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkrefuelreceiver()
+
+		assert.is_not_nil(agent:getFact("tanker-1"))
+		assert.is_not_nil(refuelgoal(agent))
+	end)
+
+	it("stays pinned across expiries refreshing position in place",
+	function()
+		mktankeragent("tanker-1", 5000)
+		local unit = mkserviceunit("tanker-1", {
+			z = 10000, inair = true, })
+		providers = { unit, }
+
+		dcsem.setTime(0)
+		local agent = mkrefuelreceiver()
+		local fact = agent:getFact("tanker-1")
+		local goal = refuelgoal(agent)
+		assert.is_not_nil(fact)
+		assert.is_not_nil(goal)
+
+		-- the tanker moved on; next expiry refreshes the
+		-- pinned fact's position in place and does not
+		-- recompose the goal
+		unit._opts.z = 60000
+		dcsem.setTime(600)
+		assert.is_true(agent._sensors[1]:update())
+
+		assert.is_equal(fact, agent:getFact("tanker-1"))
+		assert.are_same(vector.Vec3.new(0, 0, 60000),
+				fact.position)
+		assert.is_equal(goal, refuelgoal(agent))
+	end)
+
+	it("ignores a closer tanker while the pin stays usable",
+	function()
+		mktankeragent("tanker-1", 5000)
+		mktankeragent("tanker-closer", 5000)
+		providers = {
+			mkserviceunit("tanker-1", {
+				z = 20000, inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkrefuelreceiver()
+		local goal = refuelgoal(agent)
+		assert.is_equal("tanker-1",
+			goal:WS():get(WS.ID.ATTARGET).value)
+
+		-- a marginally closer usable tanker appears: the pin
+		-- holds, preventing mid-run plan churn
+		providers = {
+			mkserviceunit("tanker-1", {
+				z = 20000, inair = true, }),
+			mkserviceunit("tanker-closer", {
+				z = 1000, inair = true, }),
+		}
+		dcsem.setTime(600)
+		agent._sensors[1]:update()
+
+		assert.is_equal(goal, refuelgoal(agent))
+		assert.is_nil(agent:getFact("tanker-closer"))
+	end)
+
+	it("reselects when the pinned tanker dries up", function()
+		mktankeragent("tanker-near", 5000)
+		mktankeragent("tanker-far", 5000)
+		providers = {
+			mkserviceunit("tanker-near", {
+				z = 10000, inair = true, }),
+			mkserviceunit("tanker-far", {
+				z = 50000, inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkrefuelreceiver()
+		assert.is_equal("tanker-near",
+			refuelgoal(agent):WS():get(WS.ID.ATTARGET).value)
+
+		-- the pinned tanker goes dry: reselect the far
+		-- tanker, retiring the old fact and goal
+		tankeragents["tanker-near"]:setFact(
+			Fact.KEYS.GIVEABLEFUEL, ValueFact(500, 1))
+		dcsem.setTime(600)
+		agent._sensors[1]:update()
+
+		assert.is_nil(agent:getFact("tanker-near"))
+		assert.is_not_nil(agent:getFact("tanker-far"))
+		assert.is_equal("tanker-far",
+			refuelgoal(agent):WS():get(WS.ID.ATTARGET).value)
+	end)
+
+	it("reselects when the pinned tanker lands", function()
+		mktankeragent("tanker-near", 5000)
+		mktankeragent("tanker-far", 5000)
+		local nearunit = mkserviceunit("tanker-near", {
+			z = 10000, inair = true, })
+		providers = {
+			nearunit,
+			mkserviceunit("tanker-far", {
+				z = 50000, inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkrefuelreceiver()
+		assert.is_equal("tanker-near",
+			refuelgoal(agent):WS():get(WS.ID.ATTARGET).value)
+
+		-- the pinned tanker lands: no longer usable
+		nearunit._inair = false
+		dcsem.setTime(600)
+		agent._sensors[1]:update()
+
+		assert.is_nil(agent:getFact("tanker-near"))
+		assert.is_equal("tanker-far",
+			refuelgoal(agent):WS():get(WS.ID.ATTARGET).value)
+	end)
+
+	it("retires the fact and goal when no tankers remain",
+	function()
+		mktankeragent("tanker-1", 5000)
+		providers = {
+			mkserviceunit("tanker-1", {
+				z = 10000, inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkrefuelreceiver()
+		assert.is_not_nil(agent:getFact("tanker-1"))
+		assert.is_not_nil(refuelgoal(agent))
+
+		providers = {}
+		dcsem.setTime(600)
+		agent._sensors[1]:update()
+
+		assert.is_nil(agent:getFact("tanker-1"))
+		assert.is_nil(refuelgoal(agent))
+	end)
+
+	it("back-pressures between expiries", function()
+		mktankeragent("tanker-1", 5000)
+		providers = {
+			mkserviceunit("tanker-1", {
+				z = 10000, inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkrefuelreceiver()
+		local sensor = agent._sensors[1]
+
+		-- between expiries the update is a cheap no-op
+		dcsem.setTime(100)
+		assert.is_false(sensor:update())
+
+		-- on the expiry the heavy composition work runs
+		dcsem.setTime(600)
+		assert.is_true(sensor:update())
+
+		dcsem.setTime(700)
+		assert.is_false(sensor:update())
+	end)
+
+	it("runs at order 30, between Aircraft and Planning",
+	function()
+		local FindTanker = require("dct.ai.sensors.FindTanker")
+		local grp = mkgroup("receiver", 2, {})
+		groups_byname["receiver"] = grp
+		local agent = Agent.fromGroup(grp)
+		local s = FindTanker(agent, function()
+			return nil
+		end)
+		assert.is_equal(30, s.order)
+	end)
+end)
+
 describe("dct.ai.actions aircraft", function()
 	local Action   = require("dct.interfaces.Action")
 	local Goal     = require("dct.interfaces.Goal")
@@ -1896,6 +2278,7 @@ describe("dct.systems.AgentTracker", function()
 	local orig_airbases
 	local orig_ab_getbyname
 	local orig_getdescbyname
+	local orig_serviceproviders
 
 	before_each(function()
 		Registry.reset()
@@ -1922,6 +2305,11 @@ describe("dct.systems.AgentTracker", function()
 		Unit.getDescByName = function()
 			return { Kmax = 2, fuelMassMax = 3000, }
 		end
+		-- no tanker services unless a test overrides this
+		orig_serviceproviders = coalition.getServiceProviders
+		coalition.getServiceProviders = function()
+			return {}
+		end
 	end)
 
 	after_each(function()
@@ -1929,6 +2317,7 @@ describe("dct.systems.AgentTracker", function()
 		coalition.getAirbases = orig_airbases
 		Airbase.getByName = orig_ab_getbyname
 		Unit.getDescByName = orig_getdescbyname
+		coalition.getServiceProviders = orig_serviceproviders
 	end)
 
 	-- fake unit that routes events to its owning group, as DCS
@@ -2013,6 +2402,8 @@ describe("dct.systems.AgentTracker", function()
 		end
 		assert.is_true(sensornames.Aircraft)
 		assert.is_true(sensornames.Planning)
+		-- FindTanker composes only for Refuelable agents
+		assert.is_nil(sensornames.FindTanker)
 
 		local actionnames = {}
 		for _, a in ipairs(agent._actions) do
@@ -2023,6 +2414,7 @@ describe("dct.systems.AgentTracker", function()
 		assert.is_true(actionnames.Land)
 		assert.is_true(actionnames.GotoNodeType)
 		assert.is_true(actionnames.GotoNode)
+		assert.is_true(actionnames.GotoTarget)
 		assert.is_nil(actionnames.InAir)
 		assert.is_nil(actionnames.A2ARefuel)
 
@@ -2049,6 +2441,14 @@ describe("dct.systems.AgentTracker", function()
 			actionnames[a.__clsname] = true
 		end
 		assert.is_true(actionnames.A2ARefuel)
+
+		-- the refuelable agent also gets the FindTanker
+		-- sensor, composed with the tracker-lookup closure
+		local sensornames = {}
+		for _, s in ipairs(agent._sensors) do
+			sensornames[s.__clsname] = true
+		end
+		assert.is_true(sensornames.FindTanker)
 	end)
 
 	it("routes DCS events by initiator, target, and place",
@@ -2227,5 +2627,130 @@ describe("dct.systems.AgentTracker", function()
 		local plan = agent:getPlan()
 		assert.is_not_nil(plan)
 		assert.is_true(plan:getGoal():isa(dgoals.RTB))
+	end)
+
+	it("runs the full refuel cycle from birth to follow", function()
+		local Fact = require("dct.interfaces.Fact")
+
+		-- the tanker: a Tankers-attribute group whose own
+		-- Aircraft sensor publishes the giveable-fuel fact
+		local tgrp
+		local t1 = mkunit("t1", {
+			fuel = 0.9, inair = true, type = "KC-135",
+			desc = { attributes = { Air = true,
+					       Airplanes = true,
+					       Tankers = true, }, }, })
+		function t1:getGroup()
+			return tgrp
+		end
+		tgrp = mkgroup("tanker-1", 2, { t1, })
+		groups_byname["tanker-1"] = tgrp
+		function tgrp:getID()
+			return 42
+		end
+
+		-- the service-list view of the tanker's unit
+		local svc = mkunit("t1", {
+			fuel = 0.9, inair = true, type = "KC-135",
+			x = 0, y = 5000, z = 30000, })
+		function svc:getGroup()
+			return tgrp
+		end
+		coalition.getServiceProviders =
+			function(--[[side, service]])
+				return { svc, }
+			end
+
+		-- the receiver: a low-fuel Refuelable group
+		local rgrp
+		local r1 = mkunit("r1", {
+			fuel = 0.5, inair = true,
+			desc = { attributes = { Air = true,
+					       Airplanes = true,
+					       Refuelable = true, }, }, })
+		function r1:getGroup()
+			return rgrp
+		end
+		rgrp = mkgroup("receiver", 2, { r1, })
+		groups_byname["receiver"] = rgrp
+
+		local tracker = AgentTracker(2)
+
+		-- compose the tanker first so the receiver's FindTanker
+		-- setup pass sees it in the tracker's agent set
+		dcsem.setTime(0)
+		tracker:onEvent({ id = world.event.S_EVENT_BIRTH,
+				  time = 0, initiator = t1, })
+		tracker:run(2)
+		local tanker = tracker._agents["tanker-1"]
+		assert.is_not_nil(tanker)
+		-- giveable = the 2700 kg aboard minus the 500 kg bingo
+		-- and the 500 kg reserve
+		assert.is_equal(1700, tanker:getFact(
+			Fact.KEYS.GIVEABLEFUEL).value.value)
+
+		dcsem.setTime(2)
+		tracker:onEvent({ id = world.event.S_EVENT_BIRTH,
+				  time = 2, initiator = r1, })
+		tracker:run(4)
+		local agent = tracker._agents["receiver"]
+		assert.is_not_nil(agent)
+
+		-- FindTanker composed at setup: the tanker's 1700 kg
+		-- giveable covers the receiver's 1050 kg deficit, so
+		-- one character fact keyed by the tanker name and one
+		-- A2ARefuel goal exist
+		assert.is_not_nil(agent:getFact("tanker-1"))
+		local refuel = nil
+		for _, goal in ipairs(agent:goals()) do
+			if goal:isa(dgoals.A2ARefuel) then
+				refuel = goal
+			end
+		end
+		assert.is_not_nil(refuel)
+
+		-- the composition update's planning pass adopts the
+		-- A2ARefuel plan immediately (a fresh agent has no
+		-- plan, so the Planning sensor scores once without
+		-- waiting for its cadence); the adoption entered
+		-- GotoTarget, the route is on the controller, and the
+		-- terminal action is queued behind it
+		local plan = agent:getPlan()
+		assert.is_not_nil(plan)
+		assert.is_true(plan:getGoal():isa(dgoals.A2ARefuel))
+		assert.is_equal(1, #rgrp._ctrl.settasks)
+		assert.is_equal("Mission", rgrp._ctrl.settasks[1].id)
+		assert.is_true(plan.actionq:peekhead():isa(
+			dactions.A2ARefuel))
+
+		-- the next tick enters A2ARefuel: the Refueling task
+		-- replaces the route
+		dcsem.setTime(190)
+		agent:update()
+		assert.is_equal(2, #rgrp._ctrl.settasks)
+		assert.is_equal("Refueling", rgrp._ctrl.settasks[2].id)
+
+		-- an expiry with fuel still low: the action keeps
+		-- waiting, commanding nothing new
+		dcsem.setTime(400)
+		agent:update()
+		assert.is_equal(2, #rgrp._ctrl.settasks)
+
+		-- the receiver tanks up; the fuel fact refreshes at
+		-- the Aircraft expiry and the action completes with
+		-- the Follow hold on the tanker group
+		r1._fuel = 0.9
+		dcsem.setTime(700)
+		agent:update()
+		assert.is_equal(3, #rgrp._ctrl.settasks)
+		assert.is_equal("Follow", rgrp._ctrl.settasks[3].id)
+		assert.is_equal(42,
+			rgrp._ctrl.settasks[3].params.groupId)
+
+		-- the drained queue completes the goal and clears the
+		-- plan on the next tick
+		dcsem.setTime(710)
+		agent:update()
+		assert.is_nil(agent:getPlan())
 	end)
 end)
