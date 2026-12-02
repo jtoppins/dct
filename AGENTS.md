@@ -12,7 +12,10 @@ runtime.
 - Before editing: run `make check` and record the baseline
 - Lint only: `make syntax` (luacheck + `git diff --check` whitespace check)
 - Tests: `make tests` (busted, config in `tests/.busted`)
-- Single test: `(cd tests && busted test_007_vector.lua)`; filter with `-t <name>`
+- Single test: `(cd tests && busted test_007_vector.lua)`; filter by
+  name with `--filter 'pattern'` — `-t` selects *tags*, not names,
+  and filter patterns cannot contain literal spaces (use `%s*`, e.g.
+  `category%s*bands`)
 - Docs: `make docs` (LDoc + `scripts/gendocs` → `docs/_reference/`)
 - Install to DCS saved games: `make install PREFIX="<SAVED_GAMES>/DCS"`
 - Release zip: `make dist`
@@ -61,6 +64,15 @@ starting work:
   starting new work.
 - After editing source files run `make check`, then review `git diff`
   before reporting the change as done.
+- Commit at each checkpoint: once a wave's gate is green, commit that
+  wave's files and tests. Subject <= 50 chars, imperative, capitalized,
+  no trailing period; body wrapped at 72 explaining what and why, with
+  an `Added test in <path> ("<name>") verifying:` section when tests
+  were added; record that wave's deviations in its own commit. No
+  end-of-feature mega-commits.
+- Before closing a multi-wave feature, run a read-only code-review
+  pass over the consolidated diff with the approved plan as ground
+  truth; fix BLOCKERS/CONCERNS parent-owned before the final commit.
 - Treat pre-existing gate failures as out of scope unless explicitly
   approved; report them before broadening the diff.
 - When porting from the attic branch, treat attic code as scaffolding,

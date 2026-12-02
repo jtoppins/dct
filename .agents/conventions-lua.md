@@ -48,9 +48,11 @@ Loaded via the pointers in AGENTS.md.
 - busted has no `assert.has_no_errors`; call the code directly instead —
   an uncaught error fails the test anyway.
 - Overriding a DCS global in tests (e.g. `Group.getByName`): save the
-  original in `before_each` and restore it in `after_each`, and whitelist
-  both the DCS global and `after_each` in `.luacheckrc`
-  `files["tests/*"]` `globals` in the same change.
+  original in `before_each` and restore it in `after_each` — never
+  save/restore inside a single test, so a failure mid-test cannot leak
+  the stub into later execution — and whitelist both the DCS global
+  and `after_each` in `.luacheckrc` `files["tests/*"]` `globals` in
+  the same change.
 - The DCS stub's `world.addEventHandler` is a no-op: inject events by
   calling the handler's `onEvent(event)` directly, and assert bus
   notifications via `dcsem.setEventSinks` (the stub records world bus
