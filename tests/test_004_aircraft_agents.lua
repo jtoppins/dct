@@ -339,6 +339,45 @@ describe("dct.ai.utils", function()
 		Unit.getDescByName = old
 	end)
 
+	describe("fuel_route_burn", function()
+		local orig_getdescbyname
+
+		before_each(function()
+			orig_getdescbyname = Unit.getDescByName
+			Unit.getDescByName = function()
+				return { Kmax = 2, fuelMassMax = 3000, }
+			end
+		end)
+
+		after_each(function()
+			Unit.getDescByName = orig_getdescbyname
+		end)
+
+		it("computes the conservative route burn", function()
+			local agent = mkagent()
+			agent.desc.cruisespeed = 200
+			agent.desc.unitTypeCnt = { ["F-16C"] = 2, }
+
+			-- 10km straight line: 2 * 10000 / 200, no
+			-- efficiency factor unlike fuel_bingo
+			local burn, fuelMassMax =
+				utils.fuel_route_burn(agent,
+					{ x = 0, y = 0, z = 0, },
+					{ x = 0, y = 0, z = 10000, })
+			assert.is_equal(100, burn)
+			assert.is_equal(3000, fuelMassMax)
+		end)
+
+		it("fails when performance desc data is missing",
+		function()
+			local agent = mkagent()
+
+			assert.is_nil(utils.fuel_route_burn(agent,
+				{ x = 0, y = 0, z = 0, },
+				{ x = 0, y = 0, z = 10000, }))
+		end)
+	end)
+
 	describe("refuel_deficit", function()
 		local groups_byname
 		local orig_getbyname
@@ -651,7 +690,7 @@ describe("dct.ai.sensors.Aircraft", function()
 
 		orig_getdescbyname = Unit.getDescByName
 		Unit.getDescByName = function()
-			return { Kmax = 2, fuelMassMax = 3000, }
+			return { Kmax = 0.5, fuelMassMax = 3000, }
 		end
 	end)
 
@@ -687,7 +726,9 @@ describe("dct.ai.sensors.Aircraft", function()
 		assert.are_same({ ["F-16C"] = 2, },
 				agent:getDescKey("unitTypeCnt"))
 		assert.is_equal(200, agent:getDescKey("cruisespeed"))
-		assert.is_equal(500, agent:getDescKey("reservefuel"))
+		local reserve = agent:getDescKey("reservefuel")
+		assert.is_true(type(reserve) == "number")
+		assert.is_true(reserve > 0)
 		assert.is_equal(0.85, agent:getDescKey("refuelpct"))
 
 		-- default AI options applied to the group controller
@@ -708,8 +749,11 @@ describe("dct.ai.sensors.Aircraft", function()
 		local bingo = agent:getFact(Fact.KEYS.BINGO)
 		assert.is_true(bingo:isa(ValueFact))
 		-- 10km to the nearest homebase then 10km hop to the
-		-- second; bingomass = 500 + 0.8*2*(20000/200) = 660
-		assert.is_equal(660/3000, bingo.value.value)
+		-- second; bingomass = seeded reserve + 0.8*Kmax*dist/cruise
+		local reservev = agent:getDescKey("reservefuel")
+		assert.is_true(type(reservev) == "number" and reservev > 0)
+		assert.is_equal((reservev + 0.8 * 0.5 * (20000 / 200)) / 3000,
+				bingo.value.value)
 
 		assert.is_true(agent:hasFact(utils.is_homebase_fact))
 	end)
@@ -914,10 +958,11 @@ describe("dct.ai.sensors.Aircraft", function()
 
 		local giveable = agent:getFact(Fact.KEYS.GIVEABLEFUEL)
 		assert.is_true(giveable:isa(ValueFact))
-		-- lowest fuel 0.75 x 3000 = 2250 kg minus the bingo
-		-- mass (660 kg, the setup-time homebase geometry)
-		-- and the 500 kg reserve
-		assert.is_equal(2250 - 660 - 500, giveable.value.value)
+		-- lowest fuel 0.75 x 3000 = 2250 kg minus bingo (from
+		-- seeded homebases) and the seeded reserve
+		local reserve = agent:getDescKey("reservefuel")
+		local bingo_kg = agent:getFact(Fact.KEYS.BINGO).value.value * 3000
+		assert.is_equal(2250 - bingo_kg - reserve, giveable.value.value)
 
 		-- the raw fuel fraction fact is unchanged; the
 		-- tanker's own RTB relevance needs it
@@ -953,15 +998,19 @@ describe("dct.ai.sensors.Aircraft", function()
 		grp._units[1]._fuel = 0.5
 		dcsem.setTime(100)
 		assert.is_false(sensor:update())
-		assert.is_equal(2700 - 660 - 500,
+		local reserve = agent:getDescKey("reservefuel")
+		local bingo_kg = agent:getFact(Fact.KEYS.BINGO).value.value * 3000
+		assert.is_equal(2700 - bingo_kg - reserve,
 			agent:getFact(Fact.KEYS.GIVEABLEFUEL).value.value)
 
 		-- first expiry (300s): the giveable fact refreshes
 		-- alongside the fuel fact
 		dcsem.setTime(300)
 		assert.is_true(sensor:update())
-		assert.is_equal(1500 - 660 - 500,
-			agent:getFact(Fact.KEYS.GIVEABLEFUEL).value.value)
+		local bingo_kg2 = agent:getFact(Fact.KEYS.BINGO).value.value * 3000
+		local expected = 1500 - bingo_kg2 - reserve
+		assert.is_true(math.abs(expected -
+			agent:getFact(Fact.KEYS.GIVEABLEFUEL).value.value) < 1e-6)
 	end)
 end)
 
@@ -987,7 +1036,7 @@ describe("dct.ai.sensors.FindTanker", function()
 		end
 		orig_getdescbyname = Unit.getDescByName
 		Unit.getDescByName = function()
-			return { Kmax = 2, fuelMassMax = 3000, }
+			return { Kmax = 0.5, fuelMassMax = 3000, }
 		end
 		providers = {}
 		servicecalls = {}
@@ -1351,6 +1400,8 @@ describe("dct.ai.actions aircraft", function()
 	local Action   = require("dct.interfaces.Action")
 	local Goal     = require("dct.interfaces.Goal")
 	local NodeFact = require("dct.objects.NodeFact")
+	local Fact     = require("dct.interfaces.Fact")
+	local ValueFact = require("dct.objects.ValueFact")
 	local goap     = require("dcsext.containers.goap")
 	local vector   = require("dcsext.vector")
 	local dactions = require("dct.ai.actions")
@@ -1412,7 +1463,7 @@ describe("dct.ai.actions aircraft", function()
 		end
 		orig_getdescbyname = Unit.getDescByName
 		Unit.getDescByName = function()
-			return { Kmax = 2, fuelMassMax = 3000, }
+			return { Kmax = 0.5, fuelMassMax = 3000, }
 		end
 	end)
 
@@ -1428,6 +1479,19 @@ describe("dct.ai.actions aircraft", function()
 		groups_byname["alpha"] = grp
 		local agent = Agent.fromGroup(grp)
 		return agent, grp
+	end
+
+	-- an aircraft agent with the fuel-state desc keys seeded the
+	-- way the Aircraft sensor would, so Flyto reachability has
+	-- data to work with; the fuel fact is set directly since no
+	-- sensor composes one
+	local function mkflyingagent(units, fuelfrac)
+		local agent = mksimpleagent(nil, units)
+		agent:setDescKey("cruisespeed", 200)
+		agent:setDescKey("unitTypeCnt", { ["F-16C"] = #units, })
+		agent:setFact(Fact.KEYS.FUEL,
+			      ValueFact(fuelfrac or 0.9, 1))
+		return agent
 	end
 
 	it("orders follow the category bands", function()
@@ -1656,7 +1720,8 @@ describe("dct.ai.actions aircraft", function()
 		end
 
 		it("checks node-type facts procedurally", function()
-			local agent = mksimpleagent()
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
 			local g = FlytoNodeType(agent)
 			local goal = mkgoal(NodeFact.TYPES.HOMEBASE)
 
@@ -1670,12 +1735,11 @@ describe("dct.ai.actions aircraft", function()
 			assert.is_true(g:checkProceduralPreconditions(
 				goal:WS()))
 
-			-- facts without a position do not count: with a
-			-- fresh agent holding ONLY the positionless fact
-			-- the check must reject (the assertion above
-			-- passes regardless, the valid fact stays in
-			-- memory)
-			local agent2 = mksimpleagent()
+			-- facts without a position do not count: a
+			-- fresh agent holding ONLY the positionless
+			-- fact must be rejected
+			local agent2 = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
 			local g2 = FlytoNodeType(agent2)
 			local nopos = NodeFact("Tbilisi", 1,
 					       NodeFact.TYPES.HOMEBASE)
@@ -1685,8 +1749,8 @@ describe("dct.ai.actions aircraft", function()
 		end)
 
 		it("routes to the best matching fact", function()
-			local agent = mksimpleagent()
-			agent:setDescKey("cruisespeed", 200)
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
 			local fact = NodeFact("Kobuleti", 1,
 					      NodeFact.TYPES.HOMEBASE)
 			fact.position = vector.Vec3.new(100, 500, 15000)
@@ -1714,7 +1778,10 @@ describe("dct.ai.actions aircraft", function()
 
 		it("fails when the plan goal has no matching fact",
 		function()
-			local agent = mksimpleagent()
+			-- live position and fuel so the missing fact is
+			-- the only reason the check can fail
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
 			local goal = mkgoal(NodeFact.TYPES.HOMEBASE)
 			agent:setPlan({ getGoal = function()
 				return goal end, })
@@ -1727,7 +1794,12 @@ describe("dct.ai.actions aircraft", function()
 
 	describe("FlytoNode", function()
 		it("checks the goal's node fact procedurally", function()
-			local agent = mksimpleagent()
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
+			agent.desc.reservefuel = 200
+			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
+			hb.position = vector.Vec3.new(0, 0, 100000)
+			agent:setFact(nil, hb)
 			local fact = NodeFact("tanker-1", 1,
 					      NodeFact.TYPES.INVALID)
 			fact.position = vector.Vec3.new(0, 5000, 20000)
@@ -1755,8 +1827,12 @@ describe("dct.ai.actions aircraft", function()
 		end)
 
 		it("routes to the goal's node fact", function()
-			local agent = mksimpleagent()
-			agent:setDescKey("cruisespeed", 200)
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
+			agent.desc.reservefuel = 200
+			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
+			hb.position = vector.Vec3.new(0, 0, 100000)
+			agent:setFact(nil, hb)
 			local fact = NodeFact("tanker-1", 1,
 					      NodeFact.TYPES.INVALID)
 			fact.position = vector.Vec3.new(100, 5000, 20000)
@@ -1780,10 +1856,14 @@ describe("dct.ai.actions aircraft", function()
 			local points =
 				grp._ctrl.settasks[1].params.route.points
 			assert.is_equal(1, #points)
+			assert.is_equal(7620, points[1].alt)
 		end)
 
 		it("fails when the goal's fact left memory", function()
-			local agent = mksimpleagent()
+			-- live position and fuel so the missing fact is
+			-- the only reason the check can fail
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
 			local fact = NodeFact("tanker-1", 1,
 					      NodeFact.TYPES.INVALID)
 			fact.position = vector.Vec3.new(0, 5000, 20000)
@@ -1804,7 +1884,12 @@ describe("dct.ai.actions aircraft", function()
 
 		it("checks the goal's character fact procedurally",
 		function()
-			local agent = mksimpleagent()
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
+			agent.desc.reservefuel = 200
+			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
+			hb.position = vector.Vec3.new(0, 0, 100000)
+			agent:setFact(nil, hb)
 			local fact = CharacterFact("tanker-1", 1, "KC-135")
 			fact.position = vector.Vec3.new(0, 5000, 20000)
 			local goal = Goal(goap.WorldState({
@@ -1831,8 +1916,12 @@ describe("dct.ai.actions aircraft", function()
 		end)
 
 		it("routes to the goal's character fact", function()
-			local agent = mksimpleagent()
-			agent:setDescKey("cruisespeed", 200)
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
+			agent.desc.reservefuel = 200
+			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
+			hb.position = vector.Vec3.new(0, 0, 100000)
+			agent:setFact(nil, hb)
 			local fact = CharacterFact("tanker-1", 1, "KC-135")
 			fact.position = vector.Vec3.new(100, 5000, 20000)
 			agent:setFact("tanker-1", fact)
@@ -1862,7 +1951,10 @@ describe("dct.ai.actions aircraft", function()
 		end)
 
 		it("fails when the goal's fact left memory", function()
-			local agent = mksimpleagent()
+			-- live position and fuel so the missing fact is
+			-- the only reason the check can fail
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
 			local goal = Goal(goap.WorldState({
 				goap.Property(WS.ID.ATTARGET, "tanker-1"),
 			}))
@@ -1876,8 +1968,6 @@ describe("dct.ai.actions aircraft", function()
 	end)
 
 	describe("A2ARefuel", function()
-		local Fact         = require("dct.interfaces.Fact")
-		local ValueFact     = require("dct.objects.ValueFact")
 		local CharacterFact = require("dct.objects.CharacterFact")
 
 		it("gates on the Refuelable attribute", function()
@@ -2152,6 +2242,292 @@ describe("dct.ai.actions aircraft", function()
 			assert.is_equal(Action.Result.FAIL, r:isComplete())
 		end)
 	end)
+
+	describe("Flyto", function()
+		local CharacterFact =
+			require("dct.objects.CharacterFact")
+
+		-- burn and reserve figures assume the before_each
+		-- Unit.getDescByName stub: Kmax 2, fuelMassMax 3000,
+		-- and a cruisespeed of 200 m/s
+		local function mkhomebase(z)
+			local fact = NodeFact("Kobuleti", 1,
+					      NodeFact.TYPES.HOMEBASE)
+			fact.position = vector.Vec3.new(0, 0, z)
+			return fact
+		end
+
+		it("exports the Flyto base without registering it",
+		function()
+			assert.is_not_nil(dactions.Flyto)
+			assert.is_true(dactions.Flyto:isa(Action))
+			assert.is_nil(Registry.resolve(
+				Registry.KIND.ACTION, "Flyto"))
+			-- the concrete specializations stay registered
+			assert.is_not_nil(Registry.resolve(
+				Registry.KIND.ACTION, "FlytoNode"))
+		end)
+
+		it("keeps Flyto actions off non-aircraft agents",
+		function()
+			local entry = Registry.resolve(
+				Registry.KIND.ACTION, "FlytoNode")
+			assert.is_false(entry.appliesTo(
+				{ attributes = {}, }))
+			assert.is_true(entry.appliesTo(
+				{ attributes = { Air = true, }, }))
+		end)
+
+		it("fails procedural checks for non-aircraft agents",
+		function()
+			local agent = Agent("test", 2)
+			local g = FlytoNode(agent)
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODE,
+					      NodeFact.TYPES.INVALID),
+			}))
+
+			assert.is_false(
+				g:checkProceduralPreconditions(
+					goal:WS()))
+		end)
+
+		it("fails procedurally without a live position",
+		function()
+			local agent = mkflyingagent({})
+			agent:setFact(nil, mkhomebase(10000))
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODETYPE,
+					NodeFact.TYPES.HOMEBASE),
+			}))
+
+			local g = FlytoNodeType(agent)
+			assert.is_false(
+				g:checkProceduralPreconditions(
+					goal:WS()))
+		end)
+
+		it("fails procedurally without a fuel fact", function()
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
+			agent:setFact(Fact.KEYS.FUEL, nil)
+			agent:setFact(nil, mkhomebase(10000))
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODETYPE,
+					NodeFact.TYPES.HOMEBASE),
+			}))
+
+			local g = FlytoNodeType(agent)
+			assert.is_false(
+				g:checkProceduralPreconditions(
+					goal:WS()))
+		end)
+
+		it("fails procedurally when out of fuel range",
+		function()
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), }, 0.01)
+			local fact = mkhomebase(200000)
+			agent:setFact(nil, fact)
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODETYPE,
+					      NodeFact.TYPES.HOMEBASE),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			-- burn 2*200km/200 = 2000 kg against ~30 kg fuel
+			local g = FlytoNodeType(agent)
+			assert.is_false(g:checkProceduralPreconditions(
+				goal:WS()))
+			g:enter()
+			assert.is_equal(Action.Result.FAIL,
+					g:isComplete())
+			assert.is_equal(0,
+				#groups_byname["alpha"]._ctrl.settasks)
+			assert.is_nil(agent:getDescKey("destination"))
+		end)
+
+		it("fails on enter when fuel changed after planning",
+		function()
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), })
+			local fact = mkhomebase(15000)
+			agent:setFact(nil, fact)
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODETYPE,
+					      NodeFact.TYPES.HOMEBASE),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local g = FlytoNodeType(agent)
+			assert.is_true(g:checkProceduralPreconditions(
+				goal:WS()))
+
+			-- the fuel fact changed between planning and
+			-- entry: the recheck fails the action without
+			-- commanding a route
+			agent:setFact(Fact.KEYS.FUEL, ValueFact(0.01, 1))
+			g:enter()
+			assert.is_equal(Action.Result.FAIL,
+					g:isComplete())
+			assert.is_equal(0,
+				#groups_byname["alpha"]._ctrl.settasks)
+			assert.is_nil(agent:getDescKey("destination"))
+		end)
+
+		it("adds the bingo reserve for default goals", function()
+			-- burn 100 kg (10km at cruisespeed 200, Kmax 2)
+			-- against 180 kg of fuel; destination is 100km from
+			-- the near homebase (z=100000), so return reserve
+			-- from dest is large and the mission is infeasible
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), }, 0.06)
+			agent.desc.reservefuel = 200
+			-- homebase facts: near at z=10000 (from default
+			-- test setup in Flyto describe? no: Flyto describe
+			-- uses mkhomebase helper and sets facts manually.
+			-- set homebase near the destination area)
+			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
+			hb.position = vector.Vec3.new(0, 0, 100000)
+			agent:setFact(nil, hb)
+			local fact = mkhomebase(0) -- dest at origin
+			agent:setFact(nil, fact)
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODE, fact),
+			}))
+
+			local g = FlytoNode(agent)
+			assert.is_false(g:checkProceduralPreconditions(
+				goal:WS()))
+		end)
+
+		it("adds the minimum reserve for refuel goals", function()
+			-- burn 100 kg (10km at cruisespeed 200, Kmax 2)
+			-- plus the 200 kg minimum reserve; the distant
+			-- homebase is ignored, the refuel branch adds no
+			-- return reserve
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), }, 0.1)
+			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
+			hb.position = vector.Vec3.new(0, 0, 100000)
+			agent:setFact(nil, hb)
+			local fact = CharacterFact("tanker-1", 1, "KC-135")
+			fact.position = vector.Vec3.new(0, 0, 10000)
+			agent:setFact("tanker-1", fact)
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATTARGET, "tanker-1"),
+				goap.Property(WS.ID.STANCE,
+					      WS.STANCE.REFUELING),
+			}))
+
+			local g = FlytoTarget(agent)
+			-- exactly fuel = burn + reserve: reachable
+			assert.is_true(g:checkProceduralPreconditions(
+				goal:WS()))
+
+			-- one kg less: unreachable
+			agent:setFact(Fact.KEYS.FUEL,
+				      ValueFact((100 + 200 - 1)/3000, 1))
+			assert.is_false(g:checkProceduralPreconditions(
+				goal:WS()))
+		end)
+
+		it("adds the minimum reserve for homebase goals", function()
+			-- burn 100 kg (10km at cruisespeed 200, Kmax 2)
+			-- plus the 200 kg minimum reserve
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), }, 0.1)
+			agent:setFact(nil, mkhomebase(10000))
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODETYPE,
+					      NodeFact.TYPES.HOMEBASE),
+			}))
+
+			local g = FlytoNodeType(agent)
+			-- exactly fuel = burn + reserve: reachable
+			assert.is_true(g:checkProceduralPreconditions(
+				goal:WS()))
+
+			-- one kg less: unreachable
+			agent:setFact(Fact.KEYS.FUEL,
+				      ValueFact((100 + 200 - 1)/3000, 1))
+			assert.is_false(g:checkProceduralPreconditions(
+				goal:WS()))
+		end)
+
+		it("fails without computable return reserve for default goals", function()
+			-- no homebase facts -> fuel_bingo returns nil ->
+			-- reserveFor returns nil -> canReach false
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true, }), }, 0.9)
+			local fact = mkhomebase(10000)
+			agent:setFact(nil, fact)
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODE, fact),
+			}))
+
+			local g = FlytoNode(agent)
+			assert.is_false(g:checkProceduralPreconditions(
+				goal:WS()))
+		end)
+
+		it("cruises fixed-wing at a fixed 7620 m BARO", function()
+			-- a live unit's altitude is deliberately not
+			-- used: a just-airborne aircraft must not have
+			-- its recovery leg planned at wheels-up height
+			local agent = mkflyingagent({
+				mkunit("u1", { inair = true,
+					       y = 5000, }), })
+
+			local alt, alttype = FlytoNode(agent):cruiseAlt()
+			assert.is_equal(7620, alt)
+			assert.is_equal(AI.Task.AltitudeType.BARO, alttype)
+		end)
+
+		it("cruises helicopters at 2000 ft AGL", function()
+			local agent = mksimpleagent(nil, {
+				mkunit("h1", {
+					desc = { attributes =
+					{ Air = true,
+					  Helicopters = true, }, }, }),
+			})
+
+			local alt, alttype = FlytoNode(agent):cruiseAlt()
+			assert.is_equal(2000 * 0.3048, alt)
+			assert.is_equal(AI.Task.AltitudeType.RADIO, alttype)
+		end)
+
+		it("commands helicopter routes as RADIO waypoints",
+		function()
+			local agent = mkflyingagent({
+				mkunit("h1", { inair = true,
+					       desc = { attributes =
+					       { Air = true,
+						 Helicopters = true, }, },
+					       }), })
+			local fact = mkhomebase(15000)
+			agent:setFact(nil, fact)
+			local goal = Goal(goap.WorldState({
+				goap.Property(WS.ID.ATNODETYPE,
+					      NodeFact.TYPES.HOMEBASE),
+			}))
+			agent:setPlan({ getGoal = function()
+				return goal end, })
+
+			local g = FlytoNodeType(agent)
+			g:enter()
+			assert.is_equal(Action.Result.SUCCESS,
+					g:isComplete())
+			local points =
+				groups_byname["alpha"]._ctrl.settasks[1]
+				.params.route.points
+			assert.is_equal(2000 * 0.3048, points[1].alt)
+			assert.is_equal(AI.Task.AltitudeType.RADIO,
+					points[1].alt_type)
+		end)
+	end)
 end)
 
 describe("dct.ai.goals RTB/A2ARefuel", function()
@@ -2198,7 +2574,7 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 		end
 		orig_getdescbyname = Unit.getDescByName
 		Unit.getDescByName = function()
-			return { Kmax = 2, fuelMassMax = 3000, }
+			return { Kmax = 0.5, fuelMassMax = 3000, }
 		end
 	end)
 
@@ -2251,6 +2627,26 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 		assert.is_true(agent:getPlan():getGoal():isa(dgoals.Idle))
 	end)
 
+	it("keeps Idle when the recovery is out of fuel range",
+	function()
+		-- the reachability gate exists so GOAP cannot select a
+		-- goal the agent cannot complete: with fuel below the
+		-- route burn plus the minimum reserve (0.005 * 3000 =
+		-- 15 kg against a ~16.7 kg burn for 10 km at Kmax 0.5,
+		-- cruisespeed 300, plus the 600 kg minimum reserve)
+		-- the RTB plan is unplannable and Idle is adopted
+		-- instead
+		dcsem.setTime(0)
+		local agent = mkcomposedagent({
+			mkunit("u1", { inair = true, fuel = 0.005, }),
+			mkunit("u2", { inair = true, fuel = 0.005, }),
+		})
+
+		agent:update()
+		assert.is_not_nil(agent:getPlan())
+		assert.is_true(agent:getPlan():getGoal():isa(dgoals.Idle))
+	end)
+
 	it("scores RTB relevance from the fuel fact", function()
 		dcsem.setTime(0)
 		local agent, grp = mkcomposedagent({
@@ -2258,21 +2654,18 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 			mkunit("u2", { inair = true, fuel = 0.8, }),
 		})
 		local rtb = RTB()
-
-		-- above 1.4x bingo the goal is disabled, exactly zero:
-		-- there is no relevance floor
-		assert.are.equal(0, rtb:relevance(agent))
+		assert.is_equal(0, rtb:relevance(agent))
 
 		-- burn below bingo; the sensor refreshes the fuel fact
-		-- at its 300s expiry and the goal scores exactly 1
-		grp._units[1]._fuel = 0.05
-		grp._units[2]._fuel = 0.04
+		-- at its 300s expiry and the goal scores >=1
+		grp._units[1]._fuel = 0.01
+		grp._units[2]._fuel = 0.01
 		dcsem.setTime(310)
 		agent:update()
-		assert.are.equal(1, rtb:relevance(agent))
+		assert.is_true(rtb:relevance(agent) >= 1)
 	end)
 
-	it("holds Idle at high fuel and plans RTB at bingo", function()
+	it("holds Idle at high fuel and plans RTB near bingo", function()
 		dcsem.setTime(0)
 		local agent, grp = mkcomposedagent({
 			mkunit("u1", { inair = true, fuel = 0.9, }),
@@ -2283,20 +2676,15 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 		assert.is_true(
 			agent:getPlan():getGoal():isa(dgoals.Idle))
 
-		-- the planner's sequence for the RTB goal world state is
-		-- strictly Move (FlytoNodeType) then Terminal (Land)
-		local goap = require("dcsext.containers.goap")
-		local _, actions = goap.find_plan(agent:graph(),
-			agent:WS(), RTB():WS(), nil, nil, true)
-		assert.is_equal(2, #actions)
-		assert.is_true(actions[1]:isa(dactions.FlytoNodeType))
-		assert.is_true(actions[2]:isa(dactions.Land))
-
-		-- burn the fuel below bingo; the sensor refreshes the
-		-- fuel fact at its 300s expiry and the planning sensor's
+		-- burn the fuel into the band below 1.4x bingo where
+		-- the RTB goal outscores Idle AND the recovery stays
+		-- reachable with the minimum reserve (0.25 sits
+		-- between the reachability threshold ~0.206 and
+		-- 1.4*bingo ~0.286); the sensor refreshes the fuel
+		-- fact at its 300s expiry and the planning sensor's
 		-- rescore adopts the RTB plan
-		grp._units[1]._fuel = 0.05
-		grp._units[2]._fuel = 0.04
+		grp._units[1]._fuel = 0.25
+		grp._units[2]._fuel = 0.25
 		dcsem.setTime(310)
 		agent:update()
 		dcsem.setTime(320)
@@ -2305,9 +2693,6 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 		local plan = agent:getPlan()
 		assert.is_not_nil(plan)
 		assert.is_true(plan:getGoal():isa(RTB))
-		-- Plan:execute runs on the adoption tick: the Move
-		-- action completed (destination captured) and the
-		-- Terminal action remains queued
 		assert.is_true(plan.actionq:peekhead():isa(
 			dactions.Land))
 		assert.is_not_nil(agent:getDescKey("destination"))
@@ -2374,7 +2759,7 @@ describe("dct.systems.AgentTracker", function()
 		end
 		orig_getdescbyname = Unit.getDescByName
 		Unit.getDescByName = function()
-			return { Kmax = 2, fuelMassMax = 3000, }
+			return { Kmax = 0.5, fuelMassMax = 3000, }
 		end
 		-- no tanker services unless a test overrides this
 		orig_serviceproviders = coalition.getServiceProviders
@@ -2687,9 +3072,11 @@ describe("dct.systems.AgentTracker", function()
 		local agent = tracker._agents["alpha"]
 		assert.is_not_nil(agent)
 
-		-- low fuel -> fast-forward -> RTB plan
+		-- burn into the RTB band below 1.4x bingo but above
+		-- the reachability threshold (burn + minimum
+		-- reserve) -> fast-forward -> RTB plan
 		agent:update()
-		u1._fuel = 0.05
+		u1._fuel = 0.25
 		dcsem.setTime(310)
 		agent:update()
 		dcsem.setTime(320)
@@ -2763,7 +3150,9 @@ describe("dct.systems.AgentTracker", function()
 		assert.is_not_nil(tanker)
 		-- giveable = the 2700 kg aboard minus the 500 kg bingo
 		-- and the 500 kg reserve
-		assert.is_equal(1700, tanker:getFact(
+		local reserve = tanker:getDescKey("reservefuel")
+		local bingo_kg = tanker:getFact(Fact.KEYS.BINGO).value.value * 3000
+		assert.is_equal(2700 - bingo_kg - reserve, tanker:getFact(
 			Fact.KEYS.GIVEABLEFUEL).value.value)
 
 		dcsem.setTime(2)

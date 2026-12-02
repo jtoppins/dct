@@ -11,9 +11,10 @@ local Idle     = require("dct.ai.actions.Idle")
 local InAir    = require("dct.ai.actions.InAir")
 local Takeoff  = require("dct.ai.actions.Takeoff")
 local Land     = require("dct.ai.actions.Land")
+local Flyto         = require("dct.ai.actions.Flyto")
 local FlytoNodeType = require("dct.ai.actions.FlytoNodeType")
-local FlytoNode   = require("dct.ai.actions.FlytoNode")
-local FlytoTarget = require("dct.ai.actions.FlytoTarget")
+local FlytoNode     = require("dct.ai.actions.FlytoNode")
+local FlytoTarget   = require("dct.ai.actions.FlytoTarget")
 local A2ARefuel    = require("dct.ai.actions.A2ARefuel")
 
 --- Test the description table for the DCS "Air" attribute.
@@ -69,13 +70,15 @@ end
 register()
 
 return {
-	register     = register,
-	Idle         = Idle,
-	InAir        = InAir,
-	Takeoff      = Takeoff,
-	Land         = Land,
+	register      = register,
+	Idle          = Idle,
+	InAir         = InAir,
+	Takeoff       = Takeoff,
+	Land          = Land,
+	-- the abstract Flyto base is exported but never registered
+	Flyto         = Flyto,
 	FlytoNodeType = FlytoNodeType,
 	FlytoNode     = FlytoNode,
 	FlytoTarget   = FlytoTarget,
-	A2ARefuel    = A2ARefuel,
+	A2ARefuel     = A2ARefuel,
 }

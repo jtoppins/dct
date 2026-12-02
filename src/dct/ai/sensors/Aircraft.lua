@@ -147,7 +147,17 @@ local function seed_typeinfo(agent)
 
 	agent:setDescKey("unitTypeCnt", cnt)
 	agent:setDescKey("cruisespeed", 200)  -- m/s, ~390 kn cruise
-	agent:setDescKey("reservefuel", 500)  -- kg reserve
+	-- reserve floor: 30 minutes of the acting type's non-afterburning
+	-- max mass flow (Kmax), which Unit.getDescByName reports for every
+	-- aircraft; fall back to 500 kg when no type description is
+	-- available so the desc entry always exists
+	local actype = next(cnt)
+	local acdesc = actype ~= nil and Unit.getDescByName(actype) or nil
+	if acdesc ~= nil and acdesc.Kmax ~= nil then
+		agent:setDescKey("reservefuel", 30 * 60 * acdesc.Kmax)
+	else
+		agent:setDescKey("reservefuel", 500)
+	end
 	agent:setDescKey("refuelpct", 0.85)   -- fuel fraction to refuel to
 end
 
