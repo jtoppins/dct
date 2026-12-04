@@ -1516,6 +1516,51 @@ describe("dct.ai.actions aircraft", function()
 		assert.is_equal(100, Land(agent).order)
 	end)
 
+	describe("Idle", function()
+		it("dispatches orbit for an in-air aircraft", function()
+			local agent = mksimpleagent(nil, {
+				mkunit("u1", { inair = true, }), })
+			agent:setDescKey("cruisespeed", 200)
+
+			Idle(agent):enter()
+
+			local grp = groups_byname["alpha"]
+			assert.is_equal(1, #grp._ctrl.settasks)
+			assert.is_equal("Orbit",
+				grp._ctrl.settasks[1].id)
+			assert.is_true(agent:WS():get(WS.ID.IDLE).value)
+		end)
+
+		it("commands hold for a ground unit", function()
+			local agent = mksimpleagent(nil, {
+				mkunit("g1", {
+					desc = { attributes =
+					{ ["Ground Units"] = true, }, }, }),
+			})
+
+			Idle(agent):enter()
+
+			local grp = groups_byname["alpha"]
+			assert.is_equal(1, #grp._ctrl.settasks)
+			assert.is_equal("Hold",
+				grp._ctrl.settasks[1].id)
+			assert.is_true(agent:WS():get(WS.ID.IDLE).value)
+		end)
+
+		it("sets only the symbol for agents of neither category",
+		function()
+			-- no units, no category attributes: no task is
+			-- dispatched and the IDLE symbol still stands
+			local agent = mksimpleagent(nil, {})
+
+			Idle(agent):enter()
+
+			assert.is_equal(0,
+				#groups_byname["alpha"]._ctrl.settasks)
+			assert.is_true(agent:WS():get(WS.ID.IDLE).value)
+		end)
+	end)
+
 	describe("InAir", function()
 		it("folds mixed unit states into INAIR", function()
 			local u1 = mkunit("u1", { inair = false, })
@@ -2630,6 +2675,25 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 		dcsem.setTime(200)
 		agent:update()
 		assert.is_true(agent:getPlan():getGoal():isa(dgoals.Idle))
+	end)
+
+	it("plans takeoff ahead of idle for grounded aircraft", function()
+		dcsem.setTime(0)
+		local agent = mkcomposedagent({
+			mkunit("u1", { inair = false, fuel = 0.9, }),
+			mkunit("u2", { inair = false, fuel = 0.8, }),
+		})
+
+		agent:update()
+		local plan = agent:getPlan()
+		assert.is_not_nil(plan)
+		assert.is_true(plan:getGoal():isa(dgoals.Idle))
+		-- the INAIR precondition sequences the start ahead of
+		-- the idle orbit: the agent takes off into it
+		assert.is_true(plan.actionq:peekhead():isa(
+			dactions.Takeoff))
+		assert.is_true(plan.actionq:peektail():isa(
+			dactions.Idle))
 	end)
 
 	it("keeps Idle when the recovery is out of fuel range",
