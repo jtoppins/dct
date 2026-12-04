@@ -153,7 +153,8 @@ describe("Agent group management", function()
 		coalition.getAirbases = function(--[[side]]) return {} end
 		orig_getdescbyname = Unit.getDescByName
 		Unit.getDescByName = function()
-			return { Kmax = 2, fuelMassMax = 3000, }
+			return { Kmax = 2, speedMax0 = 400, speedMax = 400,
+				 fuelMassMax = 3000, }
 		end
 	end)
 

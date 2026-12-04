@@ -20,6 +20,7 @@ end
 
 function TestSensor:setup()
 	self.setupcount = self.setupcount + 1
+	return true
 end
 
 local TestAction = class("TestAction", Action)
@@ -91,6 +92,7 @@ describe("Agent composition", function()
 		end
 		function SeedSensor:setup()
 			self.agent:setDescKey("refuelpct", 0.6)
+			return true
 		end
 
 		require("dct.ai.actions").register()
@@ -103,6 +105,31 @@ describe("Agent composition", function()
 		-- the action constructor ran after the sensor seeded
 		-- the desc key, so it saw 0.6 rather than the fallback
 		assert.are.equal(0.6, agent._actions[1].tgtFuelState)
+	end)
+
+	it("returns false when a sensor setup fails", function()
+		local FailSensor = class("FailSensor", Sensor)
+		function FailSensor:setup()
+			return false
+		end
+
+		local built = false
+		local agent = newagent()
+		agent:addSensor(function(a) return TestSensor(a, 5) end)
+		agent:addSensor(function(a) return FailSensor(a, 10) end)
+		agent:addAction(function(a)
+			built = true
+			return TestAction(a)
+		end)
+
+		assert.is_false(agent:setup())
+		assert.is_false(agent._setup)
+		-- actions are never built; the agent must be discarded,
+		-- never retried
+		assert.is_false(built)
+		assert.are.equal(0, #agent._actions)
+		assert.are.equal(1, agent._sensors[1].setupcount)
+		assert.is_nil(agent:graph())
 	end)
 
 	it("constructs goals through their own factory", function()

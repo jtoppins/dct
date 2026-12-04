@@ -124,7 +124,8 @@ end
 -- lookup through a closure spec so dct.ai never requires
 -- dct.systems.
 -- @param grp the DCS group reference
--- @return an Agent instance, or nil if grp is nil
+-- @return an Agent instance, or nil if grp is nil or the Agent's
+--     setup failed (the DCS group is left alive but unmanaged)
 function AgentTracker:buildAgent(grp)
 	local agent = Agent.fromGroup(grp)
 	if agent == nil then
@@ -155,7 +156,11 @@ function AgentTracker:buildAgent(grp)
 	end
 	agent:addGoal("Idle")
 	agent:addGoal("RTB")
-	agent:setup()
+	if not agent:setup() then
+		self._logger:error("dropping Agent(%s): setup failed",
+				   grp:getName())
+		return nil
+	end
 	return agent
 end
 

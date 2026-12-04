@@ -80,20 +80,16 @@ end
 -- @return cruise speed in m/s, or nil alongside the reserve
 -- @return the acting type desc table, or nil alongside the reserve
 function utils.fuel_perf(agent)
-	local bingomass = agent:getDescKey("reservefuel")
+	local reservemass = agent:getDescKey("reservefuel")
 	local cruisespeed = agent:getDescKey("cruisespeed")
-	local unitTypeCnt = agent:getDescKey("unitTypeCnt")
-	if bingomass == nil or cruisespeed == nil or cruisespeed <= 0 or
-	   unitTypeCnt == nil then
+	local acdesc      = agent:getDescKey("desc")
+
+	if reservemass == nil or cruisespeed == nil or cruisespeed <= 0 or
+	   acdesc == nil or acdesc.Kmax == nil or
+	   acdesc.fuelMassMax == nil or acdesc.fuelMassMax <= 0 then
 		return nil
 	end
-	local actype = next(unitTypeCnt)
-	local acdesc = actype and Unit.getDescByName(actype)
-	if acdesc == nil or acdesc.Kmax == nil or acdesc.fuelMassMax == nil or
-	   acdesc.fuelMassMax <= 0 then
-		return nil
-	end
-	return bingomass, cruisespeed, acdesc
+	return reservemass, cruisespeed, acdesc
 end
 
 --- Calculate the bingo fuel state of the agent as a percentage of
@@ -137,9 +133,7 @@ end
 -- @return max internal fuel mass in kg, or nil alongside the burn
 function utils.fuel_route_burn(agent, curpos, destpos)
 	local cruisespeed = agent:getDescKey("cruisespeed")
-	local unitTypeCnt = agent:getDescKey("unitTypeCnt")
-	local actype = unitTypeCnt ~= nil and next(unitTypeCnt) or nil
-	local acdesc = actype and Unit.getDescByName(actype)
+	local acdesc      = agent:getDescKey("desc")
 
 	if cruisespeed == nil or cruisespeed <= 0 or acdesc == nil or
 	   acdesc.Kmax == nil or acdesc.fuelMassMax == nil then

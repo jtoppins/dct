@@ -18,6 +18,126 @@ local WS       = require("dct.ai.WorldState")
 local utils    = require("dct.ai.utils")
 
 local UPDATE_TIME = 300
+-- The USAF standard reserve calculation: 20 minutes of cruise fuel
+-- flow at maximum (military) power.
+local RESERVETIME = 20 * 60 -- 20 minutes
+
+--- Find the lowest fuel fraction over all live units of the agent.
+local function find_lowest_fuel(agent)
+	local fuel = 100
+
+	for _, unit in agent:iterateUnits() do
+		if utils.is_unit_live(unit) then
+			fuel = math.min(fuel, unit:getFuel())
+		end
+	end
+	return fuel
+end
+
+--- Prune dead groups from the agent's tracked group set. A group is
+-- dead when it no longer resolves via DCS or none of its units are
+-- live; the agent tracks group names only, and group names are
+-- globally unique. When the tracked set becomes empty the agent has
+-- nothing left alive to track and concludes DEAD; the notification
+-- flows out of setHealth on the event bus.
+-- @param agent the Agent to prune
+local function prune_dead_groups(agent)
+	for name in pairs(agent:getDescKey("groups") or {}) do
+		local live = 0
+		local grp = Group.getByName(name)
+		if grp ~= nil then
+			for _, unit in ipairs(grp:getUnits() or {}) do
+				if utils.is_unit_live(unit) then
+					live = live + 1
+				end
+			end
+		end
+		if live == 0 then
+			agent:removeGroup(name)
+		end
+	end
+
+	if next(agent:getDescKey("groups") or {}) == nil then
+		agent:setHealth(WS.HEALTH.DEAD)
+	end
+end
+
+--- Seed the INAIR world state symbol from the live units at setup
+-- time. INAIR is true only when every live unit is in air, false when
+-- any live unit is on the ground; with no live units the world state
+-- default stands. This is the setup-time exception to the WorldState
+-- access protocol: without the seed an airborne spawn would never
+-- plan Takeoff and the plan could never succeed. Runtime INAIR
+-- maintenance belongs to the InAir action's event handlers.
+local function seed_inair(agent)
+	local inair = nil
+
+	for _, unit in agent:iterateUnits() do
+		if utils.is_unit_live(unit) then
+			inair = (inair == nil or inair) and unit:inAir()
+		end
+	end
+
+	if inair ~= nil then
+		agent:WS():get(WS.ID.INAIR).value = inair
+	end
+end
+
+local function seed_airdata(agent, acdesc)
+	local ratio = 0.525
+	local speedmax = acdesc.speedMax0 or acdesc.speedMax or 200
+
+	if acdesc.Kab == nil or acdesc.Kab == 0 then
+		ratio = 0.75
+	end
+
+	-- TODO: cruisespeed is a sea-level figure; a TAS adjustment
+	-- for cruise altitude is not applied yet
+	agent:setDescKey("cruisespeed", speedmax * ratio)
+	agent:setDescKey("reservefuel", RESERVETIME * acdesc.Kmax)
+	agent:setDescKey("refuelpct", 0.85)   -- fuel fraction to refuel to
+end
+
+--- Seed the agent's description with aircraft performance data.
+-- The acting type's desc table and its performance data are a
+-- construction requirement: an agent without them cannot plan fuel
+-- or speed and must not be finalized. Missing cruise speed fields
+-- are NOT an error; seed_airdata falls back for those.
+-- @param agent the Agent to seed
+-- @return boolean; false when the acting type desc is missing or
+--     lacks the mandatory performance fields (Kmax, fuelMassMax)
+local function seed_data(agent)
+	local cnt = {}
+	for _, unit in agent:iterateUnits() do
+		local tname = unit:getTypeName()
+		cnt[tname] = (cnt[tname] or 0) + 1
+	end
+
+	local actype = next(cnt)
+	local acdesc = actype ~= nil and Unit.getDescByName(actype) or nil
+
+	if actype == nil then
+		agent._logger:warn(
+			"invalid configuration: no units tracked; agent "..
+			"cannot be constructed")
+		return false
+	end
+
+	if acdesc == nil or acdesc.Kmax == nil or acdesc.fuelMassMax == nil then
+		agent._logger:warn(
+			"invalid configuration: acting type %s has no "..
+			"desc table with Kmax and fuelMassMax; agent "..
+			"cannot be constructed",
+			tostring(actype))
+		return false
+	end
+
+	agent:setDescKey("unitTypeCnt", cnt)
+	agent:setDescKey("desc", acdesc)
+	seed_airdata(agent, acdesc)
+	seed_inair(agent)
+	return true
+end
 
 --- Apply the default AI options for a newly composed aircraft group.
 -- These are the attic defaults: fly a defensive posture, hold fire
@@ -58,112 +178,36 @@ local function set_default_options(agent)
 	agent:doTasksForeachGroup(defoptions)
 end
 
---- Find the lowest fuel fraction over all live units of the agent.
-local function find_lowest_fuel(agent)
-	local fuel = 100
-
-	for _, unit in agent:iterateUnits() do
-		if utils.is_unit_live(unit) then
-			fuel = math.min(fuel, unit:getFuel())
-		end
-	end
-	return fuel
-end
-
---- Seed the INAIR world state symbol from the live units at setup
--- time. INAIR is true only when every live unit is in air, false when
--- any live unit is on the ground; with no live units the world state
--- default stands. This is the setup-time exception to the WorldState
--- access protocol: without the seed an airborne spawn would never
--- plan Takeoff and the plan could never succeed. Runtime INAIR
--- maintenance belongs to the InAir action's event handlers.
-local function seed_inair(agent)
-	local inair = nil
-
-	for _, unit in agent:iterateUnits() do
-		if utils.is_unit_live(unit) then
-			inair = (inair == nil or inair) and unit:inAir()
-		end
-	end
-
-	if inair ~= nil then
-		agent:WS():get(WS.ID.INAIR).value = inair
-	end
-end
-
---- Prune dead groups from the agent's tracked group set. A group is
--- dead when it no longer resolves via DCS or none of its units are
--- live; the agent tracks group names only, and group names are
--- globally unique. When the tracked set becomes empty the agent has
--- nothing left alive to track and concludes DEAD; the notification
--- flows out of setHealth on the event bus.
--- @param agent the Agent to prune
-local function prune_dead_groups(agent)
-	for name in pairs(agent:getDescKey("groups") or {}) do
-		local live = 0
-		local grp = Group.getByName(name)
-		if grp ~= nil then
-			for _, unit in ipairs(grp:getUnits() or {}) do
-				if utils.is_unit_live(unit) then
-					live = live + 1
-				end
-			end
-		end
-		if live == 0 then
-			agent:removeGroup(name)
-		end
-	end
-
-	if next(agent:getDescKey("groups") or {}) == nil then
-		agent:setHealth(WS.HEALTH.DEAD)
-	end
-end
-
---- Sets defaults for aircraft groups and monitors which airbases the
--- group will use to recover to.
-local Aircraft = class("Aircraft", Sensor)
-
---- Constructor. The sensor runs at order 20 so it publishes its facts
--- before the Planning sensor (order 70) scores the agent's goals.
--- @param agent the Agent the sensor is attached to
-function Aircraft:__init(agent)
-	Sensor.__init(self, agent, 20)
-	self._timer = Timer(UPDATE_TIME, timer.getTime)
-	self._count = 0
-end
-
---- Seed the agent's description with aircraft performance data.
--- This is a stub: the values are reasonable defaults, a future
--- system/database keyed on the tracked unit types will replace them.
--- @param agent the Agent to seed
-local function seed_typeinfo(agent)
-	-- TODO: replace the stubbed type lookup with a real
-	-- system/database lookup keyed on the tracked unit types.
-	local cnt = {}
-	for _, unit in agent:iterateUnits() do
-		local tname = unit:getTypeName()
-		cnt[tname] = (cnt[tname] or 0) + 1
-	end
-
-	agent:setDescKey("unitTypeCnt", cnt)
-	agent:setDescKey("cruisespeed", 200)  -- m/s, ~390 kn cruise
-	-- reserve floor: 30 minutes of the acting type's non-afterburning
-	-- max mass flow (Kmax), which Unit.getDescByName reports for every
-	-- aircraft; fall back to 500 kg when no type description is
-	-- available so the desc entry always exists
-	local actype = next(cnt)
-	local acdesc = actype ~= nil and Unit.getDescByName(actype) or nil
-	if acdesc ~= nil and acdesc.Kmax ~= nil then
-		agent:setDescKey("reservefuel", 30 * 60 * acdesc.Kmax)
-	else
-		agent:setDescKey("reservefuel", 500)
-	end
-	agent:setDescKey("refuelpct", 0.85)   -- fuel fraction to refuel to
-end
-
 --- Seed the fuel fact for the RTB/Refuel goal relevance functions.
-local function seed_fuel(agent)
+local function set_fuel_fact(agent)
 	agent:setFact(Fact.KEYS.FUEL, ValueFact(find_lowest_fuel(agent), 1))
+end
+
+--- Publish the giveable fuel fact: the kilograms of fuel the agent
+-- could hand over, its lowest internal fuel mass minus the bingo
+-- mass and the reserve. Only agents with the DCS "Tankers"
+-- attribute carry fuel others can take, and the bingo fact must
+-- already be seeded (set_bingo_fact); otherwise nothing is
+-- published. The raw fuel fraction fact is left untouched (the
+-- tanker's own RTB relevance needs it); the FindTanker sensor's
+-- usability gate reads this giveable fact instead.
+local function set_giveable_fact(agent)
+	if not agent:hasAttribute("Tankers") then
+		return
+	end
+
+	local bingo = agent:getFact(Fact.KEYS.BINGO)
+	if bingo == nil then
+		return
+	end
+
+	local fuelMassMax = agent:getDescKey("desc").fuelMassMax
+	local fuel_kg = find_lowest_fuel(agent) * fuelMassMax
+	local bingo_kg = bingo.value.value * fuelMassMax
+	local reserve_kg = agent:getDescKey("reservefuel")
+
+	agent:setFact(Fact.KEYS.GIVEABLEFUEL,
+		     ValueFact(fuel_kg - (bingo_kg + reserve_kg), 1))
 end
 
 local function sortairbases(a, b)
@@ -206,61 +250,54 @@ local function set_bingo_fact(agent)
 	agent:setFact(Fact.KEYS.BINGO, ValueFact(bingo, 1))
 end
 
---- Publish the giveable fuel fact: the kilograms of fuel the agent
--- could hand over, its lowest internal fuel mass minus the bingo
--- mass and the reserve. Only agents with the DCS "Tankers"
--- attribute carry fuel others can take, and the bingo fact must
--- already be seeded (set_bingo_fact); otherwise nothing is
--- published. The raw fuel fraction fact is left untouched (the
--- tanker's own RTB relevance needs it); the FindTanker sensor's
--- usability gate reads this giveable fact instead.
-local function seed_giveable(agent)
-	if not agent:hasAttribute("Tankers") then
-		return
-	end
+--- Sets defaults for aircraft groups and monitors which airbases the
+-- group will use to recover to.
+local Aircraft = class("Aircraft", Sensor)
 
-	local bingo = agent:getFact(Fact.KEYS.BINGO)
-	if bingo == nil then
-		return
-	end
-
-	local actype = next(agent:getDescKey("unitTypeCnt"))
-	local fuelMassMax = Unit.getDescByName(actype).fuelMassMax
-	local fuel_kg = find_lowest_fuel(agent) * fuelMassMax
-	local bingo_kg = bingo.value.value * fuelMassMax
-	local reserve_kg = agent:getDescKey("reservefuel")
-
-	agent:setFact(Fact.KEYS.GIVEABLEFUEL,
-		     ValueFact(fuel_kg - (bingo_kg + reserve_kg), 1))
+--- Constructor. The sensor runs at order 20 so it publishes its facts
+-- before the Planning sensor (order 70) scores the agent's goals.
+-- @param agent the Agent the sensor is attached to
+function Aircraft:__init(agent)
+	Sensor.__init(self, agent, 20)
+	self._timer = Timer(UPDATE_TIME, timer.getTime)
 end
 
 --- Spawn-time initialization. Applies the default AI options, seeds
--- the stubbed performance data, seeds the fuel, homebase, bingo,
--- and (for tankers) giveable fuel facts the agent's goals read, and
--- seeds the initial INAIR state (the setup-time WorldState
--- exception). Health is not written: the agent is created
--- OPERATIONAL. Groups reporting no live units keep the world state
--- and fact defaults.
+-- the performance data from the acting type desc table, seeds the
+-- fuel, homebase, bingo, and (for tankers) giveable fuel facts the
+-- agent's goals read, and seeds the initial INAIR state (the
+-- setup-time WorldState exception). Health is not written: the agent
+-- is created OPERATIONAL. A group with no unit objects has no acting
+-- type and fails the construction gate; dead-but-present units still
+-- supply the acting type.
+-- @return boolean; false when the agent's acting type desc table is
+--     missing or incomplete, stopping Agent finalization
 function Aircraft:setup()
-	seed_typeinfo(self.agent)
-	if next(self.agent:getDescKey("unitTypeCnt")) ~= nil then
-		set_default_options(self.agent)
-		seed_inair(self.agent)
-		set_homebase_fact(self.agent)
-		seed_fuel(self.agent)
-		set_bingo_fact(self.agent)
-		seed_giveable(self.agent)
+	if not seed_data(self.agent) then
+		return false
 	end
+	set_fuel_fact(self.agent)
+	-- homebase facts exist before the bingo fact is computed:
+	-- fuel_bingo needs a homebase to plan the route to, and
+	-- seeding bingo first would coerce BINGO to 0 until the
+	-- first 300 s update
+	set_homebase_fact(self.agent)
+	set_bingo_fact(self.agent)
+	set_giveable_fact(self.agent)
+	set_default_options(self.agent)
 	self._timer:reset()
 	self._timer:start()
+	return true
 end
 
 --- Periodic update. On each expiry prune dead groups from the
 -- agent's tracked set (an emptied set concludes agent death, with
 -- the death notification flowing out of setHealth) and refresh the
--- fuel and giveable fuel facts; every second expiry the bingo and
--- homebase facts are refreshed as well, the 600 s cadence the attic
--- ran them at. No world state symbols are written at runtime;
+-- fuel, homebase (spawn-only while the hasFact guard stands), bingo,
+-- and giveable facts, in that order: the bingo computation needs the
+-- homebase facts, the giveable computation the bingo fact.
+--
+-- No world state symbols are written at runtime;
 -- sensors publish memory facts only.
 --
 -- @return boolean; true on an expiry, stopping further sensor
@@ -279,14 +316,10 @@ function Aircraft:update()
 		return true
 	end
 
-	seed_fuel(self.agent)
-	seed_giveable(self.agent)
-
-	self._count = self._count + 1
-	if self._count % 2 == 0 then
-		set_homebase_fact(self.agent)
-		set_bingo_fact(self.agent)
-	end
+	set_fuel_fact(self.agent)
+	set_homebase_fact(self.agent)
+	set_bingo_fact(self.agent)
+	set_giveable_fact(self.agent)
 
 	return true
 end

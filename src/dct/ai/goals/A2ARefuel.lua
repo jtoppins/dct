@@ -20,9 +20,7 @@ local Fact   = require("dct.interfaces.Fact")
 local function low_fuel(agent)
 	local bingofact = agent:getFact(Fact.KEYS.BINGO)
 	local fuelfact = agent:getFact(Fact.KEYS.FUEL)
-	local typename = next(agent:getDescKey("unitTypeCnt"))
-	local acdesc = Unit.getDescByName(typename)
-	local maxfuel = acdesc.fuelMassMax
+	local maxfuel = agent:getDescKey("desc").fuelMassMax
 	local refuel = agent:getDescKey("refuelpct")
 	local bingo
 

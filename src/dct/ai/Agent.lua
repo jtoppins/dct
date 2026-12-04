@@ -295,6 +295,10 @@ end
 -- `setup()` hooks. Actions are constructed only after sensor setup so
 -- their constructors read the description keys the sensors seed, and
 -- the plan graph is always built last.
+-- @return boolean; true when the Agent finalized, false when a sensor
+--     setup failed. A false return leaves the Agent un-finalized and
+--     it must be discarded, never retried: setup is not re-entrant
+--     and a retry would double-append sensors and goal facts.
 function Agent:setup()
 	assert(not self._setup, "Agent already setup")
 
@@ -312,7 +316,14 @@ function Agent:setup()
 		self:setFact(nil, GoalFact(goal))
 	end
 	table.sort(self._sensors)
-	tableutil.foreachCall(self._sensors, ipairs, "setup")
+	-- back-pressure loop: a sensor that fails its setup stops
+	-- finalization immediately. foreachCall cannot be used here
+	-- since it discards the setup functions' return values.
+	for _, sensor in ipairs(self._sensors) do
+		if not sensor:setup() then
+			return false
+		end
+	end
 
 	-- built after sensor setup: constructors read description keys
 	-- seeded there (e.g. refuelpct)
@@ -324,6 +335,7 @@ function Agent:setup()
 	self._plangraph = WS.Graph(self, self._actions)
 	self._setup = true
 	self._specs = nil
+	return true
 end
 
 --- get the world state of the Agent

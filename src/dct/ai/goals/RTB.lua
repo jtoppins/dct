@@ -18,9 +18,7 @@ local NodeFact = require("dct.objects.NodeFact")
 local function bingo_fuel(agent)
 	local bingofact = agent:getFact(Fact.KEYS.BINGO)
 	local fuelfact = agent:getFact(Fact.KEYS.FUEL)
-	local typename = next(agent:getDescKey("unitTypeCnt"))
-	local acdesc = Unit.getDescByName(typename)
-	local maxfuel = acdesc.fuelMassMax
+	local maxfuel = agent:getDescKey("desc").fuelMassMax
 	local bingo
 
 	if bingofact ~= nil then

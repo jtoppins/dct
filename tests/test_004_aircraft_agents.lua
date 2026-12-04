@@ -318,45 +318,27 @@ describe("dct.ai.utils", function()
 		Airbase.getByName = old
 	end)
 
-	it("calculates bingo fuel over the top-2 homebases", function()
+	it("calculates bingo fuel to the closest homebase", function()
 		local agent = mkagent()
-		agent.desc.reservefuel  = 200
-		agent.desc.cruisespeed  = 100
-		agent.desc.unitTypeCnt  = { ["F-16C"] = 2, }
+		agent.desc.reservefuel = 200
+		agent.desc.cruisespeed = 100
+		agent.desc.desc        = { Kmax = 2, fuelMassMax = 3000, }
 		agent:setFact(nil, mkhomebase("h1", 1, 10000, 0, 0))
 		agent:setFact(nil, mkhomebase("h2", 0.5, 20000, 0, 0))
 
-		local old = Unit.getDescByName
-		Unit.getDescByName = function()
-			return { Kmax = 2, fuelMassMax = 3000, }
-		end
-
-		-- 10km to the nearest homebase, then 10km hop to the
-		-- second; bingomass = 200 + 0.8*2*(20000/100) = 520
-		assert.is_equal(520/3000, utils.fuel_bingo(agent, {
+		-- fuel planning considers only the route to the first
+		-- point of intended landing: the single best (closest)
+		-- homebase; bingomass = 200 + 0.8*2*(10000/100) = 360
+		assert.is_equal(360/3000, utils.fuel_bingo(agent, {
 			x = 0, y = 0, z = 0,
 		}))
-		Unit.getDescByName = old
 	end)
 
 	describe("fuel_route_burn", function()
-		local orig_getdescbyname
-
-		before_each(function()
-			orig_getdescbyname = Unit.getDescByName
-			Unit.getDescByName = function()
-				return { Kmax = 2, fuelMassMax = 3000, }
-			end
-		end)
-
-		after_each(function()
-			Unit.getDescByName = orig_getdescbyname
-		end)
-
 		it("computes the conservative route burn", function()
 			local agent = mkagent()
 			agent.desc.cruisespeed = 200
-			agent.desc.unitTypeCnt = { ["F-16C"] = 2, }
+			agent.desc.desc = { Kmax = 2, fuelMassMax = 3000, }
 
 			-- 10km straight line: 2 * 10000 / 200, no
 			-- efficiency factor unlike fuel_bingo
@@ -690,7 +672,8 @@ describe("dct.ai.sensors.Aircraft", function()
 
 		orig_getdescbyname = Unit.getDescByName
 		Unit.getDescByName = function()
-			return { Kmax = 0.5, fuelMassMax = 3000, }
+			return { Kmax = 0.5, speedMax0 = 400,
+				 speedMax = 400, fuelMassMax = 3000, }
 		end
 	end)
 
@@ -713,9 +696,9 @@ describe("dct.ai.sensors.Aircraft", function()
 	it("seeds world state, facts, and options at setup", function()
 		local grp = mkgroup("alpha", 2, {
 			mkunit("u1", { fuel = 0.8, inair = true,
-				       x = 0, z = 0, }),
+				       z = 10000, }),
 			mkunit("u2", { fuel = 0.6, inair = true,
-				       x = 0, z = 0, }),
+				       z = 10000, }),
 		})
 		groups_byname["alpha"] = grp
 
@@ -725,10 +708,12 @@ describe("dct.ai.sensors.Aircraft", function()
 		-- stubbed type info
 		assert.are_same({ ["F-16C"] = 2, },
 				agent:getDescKey("unitTypeCnt"))
-		assert.is_equal(200, agent:getDescKey("cruisespeed"))
-		local reserve = agent:getDescKey("reservefuel")
-		assert.is_true(type(reserve) == "number")
-		assert.is_true(reserve > 0)
+		-- cruise is derived from the stub desc (speedMax0 400,
+		-- no Kab): 0.75 * 400; the one pin of that derivation
+		assert.is_equal(300, agent:getDescKey("cruisespeed"))
+		-- reserve is derived: 20 min of Kmax 0.5; the one pin
+		-- of that derivation
+		assert.is_equal(600, agent:getDescKey("reservefuel"))
 		assert.is_equal(0.85, agent:getDescKey("refuelpct"))
 
 		-- default AI options applied to the group controller
@@ -746,16 +731,33 @@ describe("dct.ai.sensors.Aircraft", function()
 		assert.is_true(fuel:isa(ValueFact))
 		assert.is_equal(0.6, fuel.value.value)
 
+		-- the agent stands at its nearest homebase: bingo is
+		-- the reserve fraction alone, no route burn remains
+		-- (single-closest homebase planning)
 		local bingo = agent:getFact(Fact.KEYS.BINGO)
 		assert.is_true(bingo:isa(ValueFact))
-		-- 10km to the nearest homebase then 10km hop to the
-		-- second; bingomass = seeded reserve + 0.8*Kmax*dist/cruise
-		local reservev = agent:getDescKey("reservefuel")
-		assert.is_true(type(reservev) == "number" and reservev > 0)
-		assert.is_equal((reservev + 0.8 * 0.5 * (20000 / 200)) / 3000,
-				bingo.value.value)
+		assert.is_equal(600/3000, bingo.value.value)
 
 		assert.is_true(agent:hasFact(utils.is_homebase_fact))
+	end)
+
+	it("raises bingo with the route to the closest homebase",
+	function()
+		-- the agent sits 10km from the nearest base: the
+		-- reserve plus the route out is strictly larger than
+		-- the reserve alone at the homebase
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { fuel = 0.8, inair = true, }),
+			mkunit("u2", { fuel = 0.6, inair = true, }),
+		})
+		groups_byname["alpha"] = grp
+
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+
+		local bingo = agent:getFact(Fact.KEYS.BINGO)
+		assert.is_true(bingo:isa(ValueFact))
+		assert.is_true(bingo.value.value > 600/3000)
 	end)
 
 	it("seeds INAIR false for a grounded spawn", function()
@@ -1488,6 +1490,9 @@ describe("dct.ai.actions aircraft", function()
 	local function mkflyingagent(units, fuelfrac)
 		local agent = mksimpleagent(nil, units)
 		agent:setDescKey("cruisespeed", 200)
+		agent:setDescKey("desc", { Kmax = 2, fuelMassMax = 3000, })
+		agent:setDescKey("reservefuel", 200)
+		agent:setDescKey("refuelpct", 0.85)
 		agent:setDescKey("unitTypeCnt", { ["F-16C"] = #units, })
 		agent:setFact(Fact.KEYS.FUEL,
 			      ValueFact(fuelfrac or 0.9, 1))
@@ -1796,7 +1801,6 @@ describe("dct.ai.actions aircraft", function()
 		it("checks the goal's node fact procedurally", function()
 			local agent = mkflyingagent({
 				mkunit("u1", { inair = true, }), })
-			agent.desc.reservefuel = 200
 			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
 			hb.position = vector.Vec3.new(0, 0, 100000)
 			agent:setFact(nil, hb)
@@ -1829,7 +1833,6 @@ describe("dct.ai.actions aircraft", function()
 		it("routes to the goal's node fact", function()
 			local agent = mkflyingagent({
 				mkunit("u1", { inair = true, }), })
-			agent.desc.reservefuel = 200
 			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
 			hb.position = vector.Vec3.new(0, 0, 100000)
 			agent:setFact(nil, hb)
@@ -1886,7 +1889,6 @@ describe("dct.ai.actions aircraft", function()
 		function()
 			local agent = mkflyingagent({
 				mkunit("u1", { inair = true, }), })
-			agent.desc.reservefuel = 200
 			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
 			hb.position = vector.Vec3.new(0, 0, 100000)
 			agent:setFact(nil, hb)
@@ -1918,7 +1920,6 @@ describe("dct.ai.actions aircraft", function()
 		it("routes to the goal's character fact", function()
 			local agent = mkflyingagent({
 				mkunit("u1", { inair = true, }), })
-			agent.desc.reservefuel = 200
 			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
 			hb.position = vector.Vec3.new(0, 0, 100000)
 			agent:setFact(nil, hb)
@@ -2247,9 +2248,9 @@ describe("dct.ai.actions aircraft", function()
 		local CharacterFact =
 			require("dct.objects.CharacterFact")
 
-		-- burn and reserve figures assume the before_each
-		-- Unit.getDescByName stub: Kmax 2, fuelMassMax 3000,
-		-- and a cruisespeed of 200 m/s
+		-- burn and reserve figures assume the mkflyingagent
+		-- desc seeds: Kmax 2, fuelMassMax 3000, cruisespeed
+		-- 200 m/s, reservefuel 200
 		local function mkhomebase(z)
 			local fact = NodeFact("Kobuleti", 1,
 					      NodeFact.TYPES.HOMEBASE)
@@ -2384,7 +2385,6 @@ describe("dct.ai.actions aircraft", function()
 			-- from dest is large and the mission is infeasible
 			local agent = mkflyingagent({
 				mkunit("u1", { inair = true, }), }, 0.06)
-			agent.desc.reservefuel = 200
 			-- homebase facts: near at z=10000 (from default
 			-- test setup in Flyto describe? no: Flyto describe
 			-- uses mkhomebase helper and sets facts manually.
@@ -2457,12 +2457,16 @@ describe("dct.ai.actions aircraft", function()
 				goal:WS()))
 		end)
 
-		it("fails without computable return reserve for default goals", function()
-			-- no homebase facts -> fuel_bingo returns nil ->
+		it("fails without computable return reserve for default goals",
+		function()
+			-- the destination is not a homebase and no
+			-- homebase fact exists: fuel_bingo returns nil ->
 			-- reserveFor returns nil -> canReach false
 			local agent = mkflyingagent({
 				mkunit("u1", { inair = true, }), }, 0.9)
-			local fact = mkhomebase(10000)
+			local fact = NodeFact("tanker-1", 1,
+					      NodeFact.TYPES.INVALID)
+			fact.position = vector.Vec3.new(0, 0, 10000)
 			agent:setFact(nil, fact)
 			local goal = Goal(goap.WorldState({
 				goap.Property(WS.ID.ATNODE, fact),
@@ -2574,7 +2578,8 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 		end
 		orig_getdescbyname = Unit.getDescByName
 		Unit.getDescByName = function()
-			return { Kmax = 0.5, fuelMassMax = 3000, }
+			return { Kmax = 0.5, speedMax0 = 400,
+				 speedMax = 400, fuelMassMax = 3000, }
 		end
 	end)
 
@@ -2759,7 +2764,8 @@ describe("dct.systems.AgentTracker", function()
 		end
 		orig_getdescbyname = Unit.getDescByName
 		Unit.getDescByName = function()
-			return { Kmax = 0.5, fuelMassMax = 3000, }
+			return { Kmax = 0.5, speedMax0 = 400,
+				 speedMax = 400, fuelMassMax = 3000, }
 		end
 		-- no tanker services unless a test overrides this
 		orig_serviceproviders = coalition.getServiceProviders
@@ -3035,6 +3041,35 @@ describe("dct.systems.AgentTracker", function()
 		tracker:run(2)
 		assert.is_nil(tracker._agents["alpha"])
 		assert.is_nil(tracker._pending["alpha"])
+	end)
+
+	it("does not register an agent whose setup failed", function()
+		local tracker = AgentTracker(2)
+		local u1 = mkgrpunit("u1", nil, { inair = true, })
+		local grp = mkgroup("alpha", 2, { u1, })
+		groups_byname["alpha"] = grp
+		u1.getGroup = function()
+			return grp
+		end
+
+		-- no desc table for the acting type: the Aircraft
+		-- sensor fails its setup, the agent is discarded
+		-- wholesale and the DCS group stays alive unmanaged
+		local errors = {}
+		dcsem.setLogSinks({ error = errors })
+		Unit.getDescByName = function()
+			return nil
+		end
+
+		tracker:onEvent({ id = world.event.S_EVENT_BIRTH,
+				  time = 0,
+				  initiator = u1, })
+		tracker:run(2)
+		assert.is_nil(tracker._agents["alpha"])
+		assert.is_nil(tracker._pending["alpha"])
+		assert.is_true(string.find(errors[1] or "", "setup failed",
+					   1, true) ~= nil)
+		dcsem.setLogSinks({})
 	end)
 
 	it("runs the full birth-to-RTB cycle", function()

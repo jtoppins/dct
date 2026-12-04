@@ -199,10 +199,12 @@ end
 
 --- Spawn-time composition: run the pass once, then reset and start
 -- the cadence timer (the Aircraft/Planning setup pattern).
+-- @return boolean; always true, the setup succeeded
 function FindTanker:setup()
 	compose(self)
 	self._timer:reset()
 	self._timer:start()
+	return true
 end
 
 --- Periodic update with the back-pressure contract: between expiries

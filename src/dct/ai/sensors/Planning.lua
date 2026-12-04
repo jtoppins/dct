@@ -55,9 +55,11 @@ function Planning:__init(agent)
 end
 
 --- Start the planning timer.
+-- @return boolean; always true, the setup succeeded
 function Planning:setup()
 	self._timer:reset()
 	self._timer:start()
+	return true
 end
 
 --- Periodic update. The agent's current plan is kept until the timer
