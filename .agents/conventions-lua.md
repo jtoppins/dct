@@ -38,6 +38,13 @@ Loaded via the pointers in AGENTS.md.
 - `extern/Scripts/dcs-world-api.lua` (on the lua path) stubs the DCS
   environment;
 - name test files `test_NNN_<topic>.lua`.
+- One home per fact: pin each derived value (cruise speed, reserve
+  mass, route burn, ...) in exactly one unit test; relationship tests
+  derive their expectations from the same sources the code reads
+  (agent desc keys, `dct.ai.utils` helpers) instead of restating the
+  formula, so a change to a formula breaks only its own pin. Fixtures
+  seed the published desc keys directly rather than re-deriving them
+  through the production seeding path.
 - Tests that load DCT must `require("dcsext")` before `require("dct")`;
   the dcsext logger expects the global.
 - `dcsem` is a test-only global for log sinks; it is allowed in the

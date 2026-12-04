@@ -16,7 +16,9 @@ runtime.
   name with `--filter 'pattern'` — `-t` selects *tags*, not names,
   and filter patterns cannot contain literal spaces (use `%s*`, e.g.
   `category%s*bands`)
-- Docs: `make docs` (LDoc + `scripts/gendocs` → `docs/_reference/`)
+- Docs: `make docs` (LDoc + `scripts/gendocs` → `docs/_reference/`);
+  `make check` already runs the LDoc step, so a following `make docs`
+  is a no-op
 - Install to DCS saved games: `make install PREFIX="<SAVED_GAMES>/DCS"`
 - Release zip: `make dist`
 
@@ -33,6 +35,8 @@ runtime.
 - `.build/` is untracked local directory for scratch output; don't commit it.
 - `tests/extern/Scripts/dcsext/` is the installed dependency copy created by
   `make tests`; use it as the source of truth for dcsext helper signatures.
+  Verify a helper exists by reading its file directly - directory-level
+  greps have produced false "missing helper" reports (`tasks.hold`).
 
 ## Agent context files
 
@@ -62,14 +66,22 @@ starting work:
 - When resuming a session, first reconcile the list against repo state
   (`git log --oneline`, `git status`) and correct stale statuses before
   starting new work.
+- After a rebase or commit reorganization: re-sync commit-hash citations
+  in plan and ledger files (hashes die on every rebase), reconcile doc
+  claims spanning the new commit boundaries, and verify each commit
+  gates independently (`git rebase -x 'make check'`) before merging.
 - After editing source files run `make check`, then review `git diff`
   before reporting the change as done.
 - Commit at each checkpoint: once a wave's gate is green, commit that
-  wave's files and tests. Subject <= 50 chars, imperative, capitalized,
-  no trailing period; body wrapped at 72 explaining what and why, with
-  an `Added test in <path> ("<name>") verifying:` section when tests
-  were added; record that wave's deviations in its own commit. No
-  end-of-feature mega-commits.
+  wave's files and tests. The `/git-commit` command is the message
+  format reference: subject `scope: <Imperative phrase>` - scope from
+  the first path segment or log precedent (`ai:`, `agents:`, `docs:`,
+  `systems:`, `tests:`, `dct:`, `build:`), imperative, capitalized,
+  no trailing period, <= 50 chars total; body wrapped at 72 explaining
+  what and why of the logical change, never the working process (no
+  wave/plan narration), with an `Added test in <path> ("<name>")
+  verifying:` section when tests were added; record that wave's
+  deviations in its own commit. No end-of-feature mega-commits.
 - Before closing a multi-wave feature, run a read-only code-review
   pass over the consolidated diff with the approved plan as ground
   truth; fix BLOCKERS/CONCERNS parent-owned before the final commit.
