@@ -24,6 +24,10 @@ _t.Registry = require(pkgname..".Registry")
 -- @see dct.ai.sensors
 _t.sensors = require(pkgname..".sensors")
 
+--- Utility functions relevant to agents.
+-- @see dct.ai.utils
+_t.utils = require(pkgname..".utils")
+
 --- Built-in Action components; auto-registers with the global Registry.
 -- @see dct.ai.actions
 _t.actions = require(pkgname..".actions")

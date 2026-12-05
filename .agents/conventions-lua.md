@@ -38,6 +38,13 @@ Loaded via the pointers in AGENTS.md.
 - `extern/Scripts/dcs-world-api.lua` (on the lua path) stubs the DCS
   environment;
 - name test files `test_NNN_<topic>.lua`.
+- One home per fact: pin each derived value (cruise speed, reserve
+  mass, route burn, ...) in exactly one unit test; relationship tests
+  derive their expectations from the same sources the code reads
+  (agent desc keys, `dct.ai.utils` helpers) instead of restating the
+  formula, so a change to a formula breaks only its own pin. Fixtures
+  seed the published desc keys directly rather than re-deriving them
+  through the production seeding path.
 - Tests that load DCT must `require("dcsext")` before `require("dct")`;
   the dcsext logger expects the global.
 - `dcsem` is a test-only global for log sinks; it is allowed in the
@@ -48,9 +55,11 @@ Loaded via the pointers in AGENTS.md.
 - busted has no `assert.has_no_errors`; call the code directly instead —
   an uncaught error fails the test anyway.
 - Overriding a DCS global in tests (e.g. `Group.getByName`): save the
-  original in `before_each` and restore it in `after_each`, and whitelist
-  both the DCS global and `after_each` in `.luacheckrc`
-  `files["tests/*"]` `globals` in the same change.
+  original in `before_each` and restore it in `after_each` — never
+  save/restore inside a single test, so a failure mid-test cannot leak
+  the stub into later execution — and whitelist both the DCS global
+  and `after_each` in `.luacheckrc` `files["tests/*"]` `globals` in
+  the same change.
 - The DCS stub's `world.addEventHandler` is a no-op: inject events by
   calling the handler's `onEvent(event)` directly, and assert bus
   notifications via `dcsem.setEventSinks` (the stub records world bus

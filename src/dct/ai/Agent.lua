@@ -169,9 +169,29 @@ function Agent:__init(name, owner, debug)
 	end
 end
 
+--- Build the union of DCS attributes across all units in `grp`.
+-- Units without a usable description table are skipped.
+-- @param grp DCS group object instance
+-- @return table of attribute names mapped to true
+local function attributes_from_group(grp)
+	local attributes = {}
+	for _, unit in ipairs(grp:getUnits() or {}) do
+		local udesc = unit.getDesc and unit:getDesc()
+		if type(udesc) == "table" and
+		   type(udesc.attributes) == "table" then
+			for attr in pairs(udesc.attributes) do
+				attributes[attr] = true
+			end
+		end
+	end
+	return attributes
+end
+
 --- Create an Agent object from a DCS group instance. The group's name
 -- is recorded in the Agent's description table; the live group reference
--- is not kept.
+-- is not kept. The Agent's description table also gains an
+-- `attributes` entry holding the union of all the group's units' DCS
+-- attributes.
 -- @param grp DCS group object instance
 -- @param debug enable debug logging for the new Agent
 -- @return a new Agent instance or nil if grp is nil
@@ -182,6 +202,8 @@ function Agent.fromGroup(grp, debug)
 
 	local agent = Agent(grp:getName(), grp:getCoalition(), debug)
 	agent:addGroup(grp)
+	agent:setDescKey("attributes", attributes_from_group(grp))
+
 	agent._spawned = true
 	return agent
 end
@@ -270,17 +292,19 @@ end
 -- Goal components are stored in the Agent's memory as GoalFacts. This
 -- call also freezes the Agent's tracked group set; Sensors seed the
 -- Agent's world state from the DCS objects they manage in their
--- `setup()` hooks.
+-- `setup()` hooks. Actions are constructed only after sensor setup so
+-- their constructors read the description keys the sensors seed, and
+-- the plan graph is always built last.
+-- @return boolean; true when the Agent finalized, false when a sensor
+--     setup failed. A false return leaves the Agent un-finalized and
+--     it must be discarded, never retried: setup is not re-entrant
+--     and a retry would double-append sensors and goal facts.
 function Agent:setup()
 	assert(not self._setup, "Agent already setup")
 
-	for _, name in ipairs({"sensors", "actions"}) do
-		local list = self["_"..name]
-		local kind = component_kind[name]
-
-		for _, spec in ipairs(self._specs[name]) do
-			append_components(list, build_component(self, kind, spec))
-		end
+	for _, spec in ipairs(self._specs.sensors) do
+		append_components(self._sensors,
+			build_component(self, component_kind.sensors, spec))
 	end
 
 	local kind = component_kind.goals
@@ -292,11 +316,26 @@ function Agent:setup()
 		self:setFact(nil, GoalFact(goal))
 	end
 	table.sort(self._sensors)
+	-- back-pressure loop: a sensor that fails its setup stops
+	-- finalization immediately. foreachCall cannot be used here
+	-- since it discards the setup functions' return values.
+	for _, sensor in ipairs(self._sensors) do
+		if not sensor:setup() then
+			return false
+		end
+	end
+
+	-- built after sensor setup: constructors read description keys
+	-- seeded there (e.g. refuelpct)
+	for _, spec in ipairs(self._specs.actions) do
+		append_components(self._actions,
+			build_component(self, component_kind.actions, spec))
+	end
 	table.sort(self._actions)
-	tableutil.foreachCall(self._sensors, ipairs, "setup")
 	self._plangraph = WS.Graph(self, self._actions)
 	self._setup = true
 	self._specs = nil
+	return true
 end
 
 --- get the world state of the Agent
@@ -348,6 +387,20 @@ end
 -- @return worldstate.Plan
 function Agent:getPlan()
 	return self._plan
+end
+
+--- Get the Agent's position. The position is live-resolved as the
+-- position of the first tracked unit; there is no cached location.
+-- @return the DCS point (x, y, z table) of the first tracked unit,
+--   or nil when the Agent has no live units
+function Agent:getPoint()
+	local fnext, state, ctrl = self:iterateUnits()
+	local _, unit = fnext(state, ctrl)
+
+	if unit ~= nil then
+		return unit:getPoint()
+	end
+	return nil
 end
 
 --- Get access to the Agent's description table.
@@ -406,13 +459,19 @@ function Agent:setHealth(val, donotify)
 		if donotify and val == WS.HEALTH.DEAD then
 			self._logger:debug("notifying asset death for "..
 					   self.name)
-			self:notify(dct.event.build.dead(self))
+			dcsext.world.notify(dct.event.build.dead(self))
 		end
 	end
 end
 
---- Handle events sent to the Agent
+--- Handle events sent to the Agent. Self-originated events are
+-- ignored; agents post their own death notification on the DCS event
+-- bus and must not consume it again.
+-- @param event the event to dispatch
 function Agent:onEvent(event)
+	if event.initiator == self then
+		return
+	end
 	tableutil.foreachCall(self._sensors, ipairs, "onEvent", event)
 	local plan = self:getPlan()
 	if plan ~= nil then

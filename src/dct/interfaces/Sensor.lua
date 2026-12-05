@@ -44,8 +44,10 @@ end
 --- Does any setup needed, called to finalize an Agent's construction.
 -- Sensors that manage a DCS object composition seed the Agent's world
 -- state symbols they own in this method.
--- Also, is called when unmarshalling an Agent object.
+-- @return boolean; false signals the sensor could not initialize the
+--     Agent and finalization stops
 function Sensor:setup()
+	return true
 end
 
 --- Called periodically by the Agent. If the function returns true this

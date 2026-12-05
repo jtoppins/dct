@@ -27,6 +27,7 @@ Fact.TYPES = {
 	["NODE"]        = 2, -- <name>, <type>, [<path>]
 	["VALUE"]       = 3, -- Value
 	["EVENT"]       = 4,
+	["CHARACTER"]   = 5, -- <position>, <obj-type>, <obj-name> (CharacterFact)
 }
 
 --- Unique fact keys that represent data that should only exist
@@ -35,6 +36,7 @@ Fact.KEYS = {
 	["HEALTH"]        = "health",
 	["FUEL"]          = "fuel",
 	["BINGO"]         = "bingo",
+	["GIVEABLEFUEL"]  = "giveablefuel", -- kg of fuel the agent can give (tankers)
 }
 
 function Fact.__mt.__tostring(fact)

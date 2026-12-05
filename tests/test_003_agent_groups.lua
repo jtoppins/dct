@@ -18,6 +18,7 @@ local function mkctrl()
 	local ctrl = {
 		settasks  = {},
 		pushtasks = {},
+		options   = {},
 	}
 
 	function ctrl:setTask(task)
@@ -26,6 +27,11 @@ local function mkctrl()
 
 	function ctrl:pushTask(task)
 		self.pushtasks[#self.pushtasks + 1] = task
+	end
+
+	function ctrl:setOption(id, value)
+		self.options[#self.options + 1] = { id = id,
+						    value = value, }
 	end
 	return ctrl
 end
@@ -55,7 +61,69 @@ local function mkgroup(name, owner, units)
 	function grp:getController()
 		return grp._ctrl
 	end
+
+	function grp:getCategory()
+		return Group.Category.AIRPLANE
+	end
+
+	function grp:isExist()
+		return true
+	end
 	return grp
+end
+
+-- minimal fake aircraft unit; desc carries the DCS attributes the
+-- registries gate on
+local function mkairunit(name)
+	local u = {
+		name = name or "u1",
+	}
+
+	function u:getName()
+		return u.name
+	end
+
+	function u:getPlayerName()
+		return nil
+	end
+
+	function u:getTypeName()
+		return "F-16C"
+	end
+
+	function u:getPoint()
+		return { x = 0, y = 0, z = 0, }
+	end
+
+	function u:getFuel()
+		return 1.0
+	end
+
+	function u:isAlive()
+		return true
+	end
+
+	function u:isExist()
+		return true
+	end
+
+	function u:inAir()
+		return false
+	end
+
+	function u:getLife()
+		return 100
+	end
+
+	function u:getLife0()
+		return 100
+	end
+
+	function u:getDesc()
+		return { attributes = { Air = true,
+					Airplanes = true, }, }
+	end
+	return u
 end
 
 local function mkplannedagent(grp)
@@ -70,6 +138,8 @@ end
 describe("Agent group management", function()
 	local groups_byname
 	local orig_getbyname
+	local orig_airbases
+	local orig_getdescbyname
 
 	before_each(function()
 		Registry.reset()
@@ -79,10 +149,19 @@ describe("Agent group management", function()
 		groups_byname = {}
 		orig_getbyname = Group.getByName
 		Group.getByName = function(name) return groups_byname[name] end
+		orig_airbases = coalition.getAirbases
+		coalition.getAirbases = function(--[[side]]) return {} end
+		orig_getdescbyname = Unit.getDescByName
+		Unit.getDescByName = function()
+			return { Kmax = 2, speedMax0 = 400, speedMax = 400,
+				 fuelMassMax = 3000, }
+		end
 	end)
 
 	after_each(function()
 		Group.getByName = orig_getbyname
+		coalition.getAirbases = orig_airbases
+		Unit.getDescByName = orig_getdescbyname
 	end)
 
 	it("creates an Agent from a DCS group", function()
@@ -272,15 +351,27 @@ describe("Agent group management", function()
 
 	it("builds a composed agent via the tracker", function()
 		local tracker = AgentTracker(2)
-		local grp = mkgroup("alpha", 2)
+		local u1 = mkairunit()
+		local grp = mkgroup("alpha", 2, { u1, })
 		groups_byname["alpha"] = grp
 
 		local agent = tracker:buildAgent(grp)
 		assert.is_not_nil(agent)
 		assert.is_true(agent._setup)
-		assert.is_true(agent._sensors[1]:isa(dsensors.Planning))
+		local sensornames = {}
+		for _, sensor in ipairs(agent._sensors) do
+			sensornames[sensor.__clsname] = true
+		end
+		assert.is_true(sensornames.Planning)
+		assert.is_true(sensornames.Aircraft)
 		assert.is_true(agent:goals()[1]:isa(dgoals.Idle))
-		assert.is_true(agent._actions[1]:isa(dactions.Idle))
+		local actionnames = {}
+		for _, action in ipairs(agent._actions) do
+			actionnames[action.__clsname] = true
+		end
+		assert.is_true(actionnames.Idle)
+		assert.is_true(actionnames.FlytoNode)
+		assert.is_nil(actionnames.InAir)
 		assert.is_nil(tracker:buildAgent(nil))
 	end)
 end)
