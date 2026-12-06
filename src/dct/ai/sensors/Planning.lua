@@ -54,17 +54,19 @@ function Planning:__init(agent)
 	self._timer = Timer(UPDATE_TIME, timer.getTime)
 end
 
---- Start the planning timer.
--- @return boolean; always true, the setup succeeded
-function Planning:setup()
-	self._timer:reset()
-	self._timer:start()
-	return true
-end
-
---- Periodic update. The agent's current plan is kept until the timer
--- expires or a higher scoring goal plans successfully. Whenever a goal
--- scoring pass runs the sensor has done substantial work for this tick.
+--- Periodic update with the back-pressure contract. Whenever a
+-- goal scoring pass runs the sensor has done substantial work for
+-- this tick, so the pass returns true; the timer is reset and
+-- started at the end of the pass, so each later expiry is measured
+-- pass-to-pass, and between expiries a plan in hand yields a cheap
+-- false early exit. The planless escape is intentional aggressive
+-- re-planning: a fresh agent, or one whose plan just completed or
+-- failed, re-scores on the next update tick regardless of the
+-- timer; the Idle goal scores unconditionally and its action always
+-- plans, so a planless pass always adopts one and the planless
+-- state is transient (one tick per plan death). The agent's current
+-- plan is otherwise kept until the timer expires or a higher
+-- scoring goal plans successfully.
 --
 -- @return boolean; true when a goal scoring pass ran this tick,
 --     stopping further sensor processing for this update window
@@ -76,8 +78,6 @@ function Planning:update()
 		return false
 	end
 
-	self._timer:reset()
-	self._timer:start()
 	for _, entry in ipairs(score_goals(self.agent)) do
 		local _, actions = goap.find_plan(self.agent:graph(),
 			self.agent:WS(), entry.goal:WS(), nil, nil, true)
@@ -94,6 +94,8 @@ function Planning:update()
 			break
 		end
 	end
+	self._timer:reset()
+	self._timer:start()
 	return true
 end
 

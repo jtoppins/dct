@@ -6,14 +6,16 @@
 -- sticky A2ARefuel goal against the selected tanker. The composition
 -- publishes memory facts only - the tanker's Character fact keyed by
 -- the tanker agent name, plus the A2ARefuel GoalFact - and never
--- writes world state. Cadence is 600 s because tankers do not change
--- often: the composition runs once at setup and again on each expiry,
--- while update() returns false between expiries as back-pressure. A
--- still-usable pinned tanker keeps its goal across expiries; only its
+-- writes world state. Cadence is 600 s because tankers do not
+-- change often: the composition runs on the sensor's first update
+-- pass (the arm-at-end contract leaves the cadence timer un-armed
+-- until that pass ends) and again on each expiry, while update()
+-- returns false between expiries as back-pressure. A still-usable
+-- pinned tanker keeps its goal across expiries; only its
 -- fact position is refreshed in place, so a marginally closer usable
 -- tanker never causes mid-run plan churn. Discovery is
--- cadence-driven: a receiver composed before its tanker (or before
--- the tanker's Aircraft setup seeds GIVEABLEFUEL) has no goal until
+-- cadence-driven: a receiver whose first pass runs before its
+-- tanker's first Aircraft pass seeds GIVEABLEFUEL has no goal until
 -- the next 600 s expiry.
 -- @classmod dct.ai.sensors.FindTanker
 
@@ -147,8 +149,9 @@ local function retire(agent, name)
 	end)
 end
 
---- One discovery/gate/select pass, identical at setup and on each
--- expiry: refresh the pinned tanker's fact position in place when it
+--- One discovery/gate/select pass, run identically on the first
+-- update pass and on each expiry: refresh the pinned tanker's fact
+-- position in place when it
 -- is still usable; otherwise retire the previous character fact and
 -- goal fact and compose a character fact (keyed by the tanker agent
 -- name) plus an A2ARefuel GoalFact for the nearest usable tanker.
@@ -197,31 +200,25 @@ function FindTanker:__init(agent, agentlookup)
 	self._timer = Timer(UPDATE_TIME, timer.getTime)
 end
 
---- Spawn-time composition: run the pass once, then reset and start
--- the cadence timer (the Aircraft/Planning setup pattern).
--- @return boolean; always true, the setup succeeded
-function FindTanker:setup()
-	compose(self)
-	self._timer:reset()
-	self._timer:start()
-	return true
-end
-
---- Periodic update with the back-pressure contract: between expiries
--- the timer only ticks and this returns false as a cheap early exit;
--- on an expiry the timer restarts and the composition runs.
+--- Periodic update with the back-pressure contract: the cadence
+-- timer starts un-armed, so the first update after setup runs the
+-- composition immediately; between expiries the timer only ticks
+-- and this returns false as a cheap early exit; on an expiry the
+-- composition runs and the timer is re-armed at the end of the
+-- pass, so each expiry is measured pass-to-pass.
 --
--- @return boolean; true on an expiry, stopping further sensor
+-- @return boolean; true when the composition ran (first update
+--     after setup, or a cadence expiry), stopping further sensor
 --     processing for this update window
 function FindTanker:update()
 	self._timer:update()
-	if not self._timer:expired() then
+	if self._timer:started() and not self._timer:expired() then
 		return false
 	end
 
+	compose(self)
 	self._timer:reset()
 	self._timer:start()
-	compose(self)
 	return true
 end
 

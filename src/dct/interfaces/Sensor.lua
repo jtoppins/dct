@@ -43,7 +43,8 @@ end
 
 --- Does any setup needed, called to finalize an Agent's construction.
 -- Sensors that manage a DCS object composition seed the Agent's world
--- state symbols they own in this method.
+-- state symbols they own in this method. A cadence timer is left
+-- un-started here; see update() for the arm-at-end contract.
 -- @return boolean; false signals the sensor could not initialize the
 --     Agent and finalization stops
 function Sensor:setup()
@@ -52,6 +53,17 @@ end
 
 --- Called periodically by the Agent. If the function returns true this
 -- terminates further processing of sensors that have update functions.
+--
+-- Cadence contract for sensors that run on a timer (the arm-at-end
+-- pattern): construct the cadence timer in the constructor, but do
+-- not start it in setup(); the un-started timer means "due now", so
+-- the first update after Agent:setup() runs the heavy pass
+-- immediately; the pass resets and starts the timer at its end, so
+-- each later expiry is measured pass-to-pass and updates between
+-- expiries are cheap false exits. Setup keeps only
+-- construction-gated work (world state seeds, description keys,
+-- failed-setup finalization); periodic work belongs to the first
+-- pass and is never duplicated between setup and update.
 -- @return boolean; true stops further sensor processing for this update
 --     window
 function Sensor:update()

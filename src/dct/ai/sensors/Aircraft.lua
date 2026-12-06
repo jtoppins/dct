@@ -262,65 +262,62 @@ function Aircraft:__init(agent)
 	self._timer = Timer(UPDATE_TIME, timer.getTime)
 end
 
---- Spawn-time initialization. Applies the default AI options, seeds
--- the performance data from the acting type desc table, seeds the
--- fuel, homebase, bingo, and (for tankers) giveable fuel facts the
--- agent's goals read, and seeds the initial INAIR state (the
--- setup-time WorldState exception). Health is not written: the agent
--- is created OPERATIONAL. A group with no unit objects has no acting
--- type and fails the construction gate; dead-but-present units still
--- supply the acting type.
+--- Spawn-time initialization. Applies the default AI options and
+-- seeds the performance data from the acting type desc table plus
+-- the initial INAIR state (the setup-time WorldState exception).
+-- The runtime facts the agent's goals read - fuel, homebase,
+-- bingo, and (for tankers) giveable fuel - are seeded by the
+-- sensor's first update pass under the arm-at-end contract, not
+-- here. Health is not written: the agent is created OPERATIONAL.
+-- A group with no unit objects has no acting type and fails the
+-- construction gate; dead-but-present units still supply the
+-- acting type.
 -- @return boolean; false when the agent's acting type desc table is
 --     missing or incomplete, stopping Agent finalization
 function Aircraft:setup()
 	if not seed_data(self.agent) then
 		return false
 	end
-	set_fuel_fact(self.agent)
-	-- homebase facts exist before the bingo fact is computed:
-	-- fuel_bingo needs a homebase to plan the route to, and
-	-- seeding bingo first would coerce BINGO to 0 until the
-	-- first 300 s update
-	set_homebase_fact(self.agent)
-	set_bingo_fact(self.agent)
-	set_giveable_fact(self.agent)
 	set_default_options(self.agent)
-	self._timer:reset()
-	self._timer:start()
 	return true
 end
 
---- Periodic update. On each expiry prune dead groups from the
--- agent's tracked set (an emptied set concludes agent death, with
--- the death notification flowing out of setHealth) and refresh the
--- fuel, homebase (spawn-only while the hasFact guard stands), bingo,
--- and giveable facts, in that order: the bingo computation needs the
+--- Periodic update with the back-pressure contract. The cadence
+-- timer is constructed un-armed, so the first update after setup
+-- runs the pass immediately; the timer is reset and started at the
+-- end of each pass and later updates are cheap exits until the next
+-- expiry. On each pass prune dead groups from the agent's tracked
+-- set (an emptied set concludes agent death, with the death
+-- notification flowing out of setHealth) and refresh the fuel,
+-- homebase (spawn-only while the hasFact guard stands), bingo, and
+-- giveable facts, in that order: the bingo computation needs the
 -- homebase facts, the giveable computation the bingo fact.
 --
 -- No world state symbols are written at runtime;
 -- sensors publish memory facts only.
 --
--- @return boolean; true on an expiry, stopping further sensor
+-- @return boolean; true when the pass ran (first update after
+--     setup, or a cadence expiry), stopping further sensor
 --     processing for this update window
 function Aircraft:update()
 	self._timer:update()
-	if not self._timer:expired() then
+	if self._timer:started() and not self._timer:expired() then
 		return false
+	end
+
+	prune_dead_groups(self.agent)
+	if not self.agent:isDead() then
+		set_fuel_fact(self.agent)
+		-- homebase facts exist before the bingo fact is
+		-- computed: fuel_bingo needs a homebase to plan the
+		-- route to
+		set_homebase_fact(self.agent)
+		set_bingo_fact(self.agent)
+		set_giveable_fact(self.agent)
 	end
 
 	self._timer:reset()
 	self._timer:start()
-
-	prune_dead_groups(self.agent)
-	if self.agent:isDead() then
-		return true
-	end
-
-	set_fuel_fact(self.agent)
-	set_homebase_fact(self.agent)
-	set_bingo_fact(self.agent)
-	set_giveable_fact(self.agent)
-
 	return true
 end
 

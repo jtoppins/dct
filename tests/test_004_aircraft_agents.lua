@@ -693,7 +693,8 @@ describe("dct.ai.sensors.Aircraft", function()
 		assert.is_true(entry.appliesTo(desc))
 	end)
 
-	it("seeds world state, facts, and options at setup", function()
+	it("seeds world state and options at setup, facts on the first pass",
+	function()
 		local grp = mkgroup("alpha", 2, {
 			mkunit("u1", { fuel = 0.8, inair = true,
 				       z = 10000, }),
@@ -726,6 +727,16 @@ describe("dct.ai.sensors.Aircraft", function()
 		assert.is_equal(WS.HEALTH.OPERATIONAL,
 				agent:WS():get(WS.ID.HEALTH).value)
 
+		-- setup runs no periodic work: the cadence timer is
+		-- un-armed until the first pass ends (arm-at-end), so
+		-- no facts exist yet
+		assert.is_nil(agent:getFact(Fact.KEYS.FUEL))
+		assert.is_nil(agent:getFact(Fact.KEYS.BINGO))
+		assert.is_false(agent:hasFact(utils.is_homebase_fact))
+
+		-- the first update pass seeds the facts
+		agent:update()
+
 		-- facts seeded
 		local fuel = agent:getFact(Fact.KEYS.FUEL)
 		assert.is_true(fuel:isa(ValueFact))
@@ -757,6 +768,9 @@ describe("dct.ai.sensors.Aircraft", function()
 
 		dcsem.setTime(0)
 		local agent = mkairagent(grp)
+
+		-- the first pass computes the facts
+		agent:update()
 
 		local bingo = agent:getFact(Fact.KEYS.BINGO)
 		assert.is_true(bingo:isa(ValueFact))
@@ -795,6 +809,12 @@ describe("dct.ai.sensors.Aircraft", function()
 		local sensor = agent._sensors[1]
 		assert.is_true(sensor:isa(dsensors.Aircraft))
 
+		-- the first pass runs immediately (the cadence timer
+		-- starts un-armed) and seeds the facts, arming the
+		-- timer at the end of the pass
+		assert.is_true(sensor:update())
+		assert.is_equal(0.6, agent:getFact(Fact.KEYS.FUEL).value.value)
+
 		-- fuel burned between updates; the timer has not expired
 		-- so no fact refresh happens
 		grp._units[1]._fuel = 0.2
@@ -803,9 +823,9 @@ describe("dct.ai.sensors.Aircraft", function()
 		assert.is_false(sensor:update())
 		assert.is_equal(0.6, agent:getFact(Fact.KEYS.FUEL).value.value)
 
-		-- first expiry (300s): the fuel fact refreshes; sensors
-		-- write no world state at runtime, so the setup-seeded
-		-- INAIR symbol is untouched
+		-- first expiry (300 s after the first pass): the fuel
+		-- fact refreshes; sensors write no world state at
+		-- runtime, so the setup-seeded INAIR symbol is untouched
 		dcsem.setTime(300)
 		assert.is_true(sensor:update())
 		assert.is_equal(0.1, agent:getFact(Fact.KEYS.FUEL).value.value)
@@ -883,6 +903,8 @@ describe("dct.ai.sensors.Aircraft", function()
 		dcsem.setTime(0)
 		local agent = mkairagent(grp)
 
+		-- the first pass seeds the fuel fact over the live units
+		agent:update()
 		assert.is_equal(0.9,
 			agent:getFact(Fact.KEYS.FUEL).value.value)
 		-- the INAIR seed considers live units only: the grounded
@@ -931,7 +953,9 @@ describe("dct.ai.sensors.Aircraft", function()
 		agent:addSensor("Aircraft")
 		agent:setup()
 
-		-- setup seeds facts over the live units of both groups
+		-- the first pass seeds facts over the live units of
+		-- both groups
+		agent:update()
 		assert.is_equal(0.0,
 			agent:getFact(Fact.KEYS.FUEL).value.value)
 
@@ -963,6 +987,9 @@ describe("dct.ai.sensors.Aircraft", function()
 		dcsem.setTime(0)
 		local agent = mkairagent(grp)
 
+		-- the first pass publishes the giveable fact
+		agent:update()
+
 		local giveable = agent:getFact(Fact.KEYS.GIVEABLEFUEL)
 		assert.is_true(giveable:isa(ValueFact))
 		-- lowest fuel 0.75 x 3000 = 2250 kg minus bingo (from
@@ -986,6 +1013,8 @@ describe("dct.ai.sensors.Aircraft", function()
 		dcsem.setTime(0)
 		local agent = mkairagent(grp)
 
+		-- the first pass publishes nothing for a non-tanker
+		agent:update()
 		assert.is_nil(agent:getFact(Fact.KEYS.GIVEABLEFUEL))
 	end)
 
@@ -1000,8 +1029,12 @@ describe("dct.ai.sensors.Aircraft", function()
 		local agent = mkairagent(grp)
 		local sensor = agent._sensors[1]
 
+		-- the first pass seeds the giveable fact and arms the
+		-- timer at the end of the pass
+		assert.is_true(sensor:update())
+
 		-- fuel burned; the timer has not expired so the
-		-- giveable fact keeps its setup-time value
+		-- giveable fact keeps its first-pass value
 		grp._units[1]._fuel = 0.5
 		dcsem.setTime(100)
 		assert.is_false(sensor:update())
@@ -1127,12 +1160,48 @@ describe("dct.ai.sensors.FindTanker", function()
 	end
 
 	-- receiver with one live unit short of the refuel target;
-	-- its deficit is (0.85-0.5)*3000 = 1050 kg
+	-- its deficit is (0.85-0.5)*3000 = 1050 kg; the first update
+	-- pass runs the composition (arm-at-end contract), so callers
+	-- get an already-composed receiver
 	local function mkrefuelreceiver()
-		return mkreceiver({
+		local agent = mkreceiver({
 			mkunit("r1", { fuel = 0.5, inair = true, }),
 		})
+		agent:update()
+		return agent
 	end
+
+	it("composes on the first update pass, not at setup", function()
+		mktankeragent("tanker-1", 5000)
+		providers = {
+			mkserviceunit("tanker-1", {
+				z = 10000, inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkreceiver({
+			mkunit("r1", { fuel = 0.5, inair = true, }),
+		})
+
+		-- setup runs no composition: the cadence timer starts
+		-- un-armed, so no discovery has run yet
+		assert.is_nil(agent:getFact("tanker-1"))
+		assert.is_nil(refuelgoal(agent))
+
+		-- the un-armed timer is due immediately: the first
+		-- update, well before the 600 s cadence, runs the pass
+		-- and arms the timer at its end
+		dcsem.setTime(100)
+		assert.is_true(agent._sensors[1]:update())
+		assert.is_not_nil(agent:getFact("tanker-1"))
+		assert.is_not_nil(refuelgoal(agent))
+
+		-- armed at t=100: between expiries the update is a
+		-- cheap exit, so the next expiry measures pass-to-pass
+		-- (only 550 of the 600 s have elapsed at t=650)
+		dcsem.setTime(650)
+		assert.is_false(agent._sensors[1]:update())
+	end)
 
 	it("composes one fact and goal for the nearest usable tanker",
 	function()
@@ -2668,6 +2737,11 @@ describe("dct.ai.goals RTB/A2ARefuel", function()
 		agent:addGoal("Idle")
 		agent:addGoal("RTB")
 		agent:setup()
+		-- back-pressure staggers the un-armed first passes:
+		-- tick 1 runs Aircraft's fact pass, tick 2 runs
+		-- Planning's planless scoring pass and adopts a plan
+		agent:update()
+		agent:update()
 		return agent, grp
 	end
 
@@ -3280,10 +3354,17 @@ describe("dct.systems.AgentTracker", function()
 		local agent = tracker._agents["receiver"]
 		assert.is_not_nil(agent)
 
-		-- FindTanker composed at setup: the tanker's 1700 kg
-		-- giveable covers the receiver's 1050 kg deficit, so
-		-- one character fact keyed by the tanker name and one
-		-- A2ARefuel goal exist
+		-- the tracker's run composed the receiver and ticked it
+		-- once (Aircraft's first pass seeds its facts);
+		-- back-pressure staggers the remaining un-armed first
+		-- passes, so the next update window runs FindTanker's
+		-- composition - the tanker's 1700 kg giveable covers
+		-- the receiver's 1050 kg deficit, giving one character
+		-- fact keyed by the tanker name and one A2ARefuel goal
+		-- - and the one after it runs Planning's scoring pass
+		agent:update()
+		agent:update()
+
 		assert.is_not_nil(agent:getFact("tanker-1"))
 		local refuel = nil
 		for _, goal in ipairs(agent:goals()) do
@@ -3293,12 +3374,12 @@ describe("dct.systems.AgentTracker", function()
 		end
 		assert.is_not_nil(refuel)
 
-		-- the composition update's planning pass adopts the
-		-- A2ARefuel plan immediately (a fresh agent has no
-		-- plan, so the Planning sensor scores once without
-		-- waiting for its cadence); the adoption entered
-		-- FlytoTarget, the route is on the controller, and the
-		-- terminal action is queued behind it
+		-- Planning's planless escape adopts the A2ARefuel plan
+		-- immediately (a fresh agent has no plan, so the
+		-- scoring pass runs on the next tick it gets); the
+		-- adoption entered FlytoTarget, the route is on the
+		-- controller, and the terminal action is queued behind
+		-- it
 		local plan = agent:getPlan()
 		assert.is_not_nil(plan)
 		assert.is_true(plan:getGoal():isa(dgoals.A2ARefuel))

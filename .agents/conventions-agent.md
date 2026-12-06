@@ -12,6 +12,23 @@ Context for any session or subagent designing `dct.ai` components
   update window; `false` means the sensor took a cheap early exit and
   later sensors still run. Never condition the return on whether a plan
   was adopted or other state changed.
+- Cadence sensors follow the **arm-at-end** contract (documented on
+  the `Sensor:update()` interface): the cadence timer is constructed
+  but never started in `setup()`; the un-started state means "due
+  now", so the first `update()` pass after `Agent:setup()` runs
+  immediately and the pass re-arms (`reset` + `start`) at its end,
+  making each expiry measured pass-to-pass. `setup()` keeps only
+  construction-gated work (WS seeds, desc keys, the failed-setup
+  gate); periodic work lives only in the pass, never duplicated
+  between `setup()` and `update()`. Back-pressure staggers the first
+  passes across ticks (one heavy sensor per tick, in `order`), so a
+  composed agent finalizes over the first few update windows rather
+  than `UPDATE_TIME` seconds after construction.
+- The Planning sensor is the terminal sensor (order 70): nothing
+  orders above it. A planless agent runs its aggressive planless
+  escape (a full scoring pass returning `true`) on every tick it
+  gets; that is only harmless while no sensor executes after
+  Planning, so new sensors take order values below 70.
 - Constructors keep generic signatures so future factories can share
   them (e.g. `Agent(name, owner, debug)`; the group factory
   `Agent.fromGroup(grp, debug)` is separate and calls `__init`).
