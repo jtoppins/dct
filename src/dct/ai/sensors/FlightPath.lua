@@ -104,9 +104,9 @@ local function threat_sig(agent)
 	local parts = {}
 
 	for key, fact in agent:iterateFacts(is_threat) do
-		if fact.position ~= nil then
+		if fact:getPosition() ~= nil then
 			parts[#parts + 1] = string.format("%s|%s|%g",
-				tostring(key), tostring(fact.position),
+				tostring(key), tostring(fact:getPosition()),
 				fact.radius)
 		end
 	end
@@ -121,9 +121,9 @@ local function collect_threats(agent)
 	local list = {}
 
 	for _, fact in agent:iterateFacts(is_threat) do
-		if fact.position ~= nil then
+		if fact:getPosition() ~= nil then
 			list[#list + 1] = {
-				position = fact.position,
+				position = fact:getPosition(),
 				radius   = fact.radius,
 			}
 		end
@@ -200,7 +200,7 @@ local function path_stale(sig, fact)
 	end
 
 	local last = p.points[#p.points]
-	return vector.distance(last.pos, fact.position) > DEST_EPS
+	return vector.distance(last.pos, fact:getPosition()) > DEST_EPS
 end
 
 --- Is a candidate's return leg stale? Same inputs as the forward
@@ -223,14 +223,14 @@ local function retpath_stale(sig, fact, home, homekey)
 	end
 
 	local last = p.points[#p.points]
-	return vector.distance(last.pos, home.position) > DEST_EPS
+	return vector.distance(last.pos, home:getPosition()) > DEST_EPS
 end
 
 --- Does a candidate owe a return leg? Every non-homebase candidate
 --- does, when a best homebase fact exists to price the leg to;
 --- homebase candidates' reserve is the minimum.
 local function owed_return(fact, home)
-	return home ~= nil and home.position ~= nil and
+	return home ~= nil and home:getPosition() ~= nil and
 	       not utils.is_homebase_fact(fact)
 end
 
@@ -242,7 +242,7 @@ local function candidates(agent)
 	local list = {}
 
 	for key, fact in agent:iterateFacts(is_candidate) do
-		if fact.position ~= nil then
+		if fact:getPosition() ~= nil then
 			list[#list + 1] = { key = key, fact = fact, }
 		end
 	end
@@ -256,7 +256,7 @@ end
 --- of FlytoNode's identity scan, position required.
 local function atnode_fact(agent, value)
 	return utils.find_best_fact(agent, function(fact)
-		return fact == value and fact.position ~= nil
+		return fact == value and fact:getPosition() ~= nil
 	end, utils.max_obj_confidence)
 end
 
@@ -266,7 +266,7 @@ local function nodetype_fact(agent, nodetype)
 	return utils.find_best_fact(agent, function(fact)
 		return fact.type == Fact.TYPES.NODE and
 		       fact.objtype.value == nodetype and
-		       fact.position ~= nil
+		       fact:getPosition() ~= nil
 	end, utils.max_obj_confidence)
 end
 
@@ -426,18 +426,18 @@ function FlightPath:_recompute(cand, agentpos, sig, home, homekey,
 
 	if dopath then
 		local verts, risk = pathfind.route(agentpos,
-						   fact.position,
+						   fact:getPosition(),
 						   threats, opts)
 		fact.path = shape(verts, agentpos, sig, nil,
-				  fact.position, risk)
+				  fact:getPosition(), risk)
 	end
 
 	if doret then
-		local verts, risk = pathfind.route(fact.position,
-						   home.position,
+		local verts, risk = pathfind.route(fact:getPosition(),
+						   home:getPosition(),
 						   threats, opts)
 		fact.retpath = shape(verts, nil, sig, homekey,
-				     home.position, risk)
+				     home:getPosition(), risk)
 	end
 end
 
@@ -560,7 +560,7 @@ function FlightPath:update()
 	end
 
 	local fact = executed_destination(self.agent)
-	if fact ~= nil and fact.position ~= nil and fact.path ~= nil
+	if fact ~= nil and fact:getPosition() ~= nil and fact.path ~= nil
 	   and fact.path.origin ~= nil and
 	   corridor_exit(agentpos, fact.path) then
 		self:_rejoin(fact, agentpos)

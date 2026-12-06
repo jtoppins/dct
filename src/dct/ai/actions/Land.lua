@@ -13,10 +13,19 @@ local Waypoint= require("dcsext.ai.Waypoint")
 local Route   = require("dcsext.ai.Route")
 local fenum   = require("dcsext.enum")
 local vector  = require("dcsext.vector")
+local Fact    = require("dct.interfaces.Fact")
+local NodeFact = require("dct.objects.NodeFact")
+local utils   = require("dct.ai.utils")
 local Action  = require("dct.interfaces.Action")
 local InAir   = require("dct.ai.actions.InAir")
 
 local FIVENM = 9300 -- 5NM in meters
+
+--- On-task fuel for the approach, pattern, and landing, in seconds
+-- of maximum flow: the phase where the aircraft is slow and heavy
+-- over the field. Land owns its flow basis - military power, no
+-- afterburner in the pattern.
+local APPROACH_TIME = 120
 
 -- TODO: may need to implement a timeout and despawn the units
 -- if the units don't land in a reasonable amount of time.
@@ -40,6 +49,58 @@ function Land:__init(agent)
 	if agent:hasAttribute("Helicopters") then
 		self.patternalt = 244 -- 800ft
 	end
+end
+
+--- Resolve the destination fact the paired move resolves: the
+-- goal's ATNODETYPE node-type scan (FlytoNodeType's), so plan-time
+-- and enter-time reads agree by construction - if the best homebase
+-- fact changed mid-flight, enter re-picks the survivor (the correct
+-- behavior for a type-keyed goal).
+-- @param agent the Agent whose memory is scanned
+-- @param goal the goal world state
+-- @return the destination fact, or nil
+local function resolve_destination(agent, goal)
+	local prop = goal:get(WS.ID.ATNODETYPE)
+	if prop == nil or prop.value == nil or
+	   prop.value == NodeFact.TYPES.INVALID then
+		return nil
+	end
+	return utils.find_best_fact(agent, function(fact)
+		return fact.type == Fact.TYPES.NODE and
+		       fact.objtype.value == prop.value and
+		       fact:getPosition() ~= nil
+	end, utils.max_obj_confidence)
+end
+
+--- Plan-time mission fuel check: resolve the destination fact the
+-- same way the paired move does (the homebase type-scan), then
+-- require the fuel aboard to cover the outbound burn, this
+-- terminal's on-task cost, and the minimum reserve. Land is the
+-- landing site - the plan ends on the ground - so no return leg is
+-- priced here.
+-- @param goal the goal world state being planned for
+-- @return true when the destination resolves and the mission is
+--   fuel-feasible
+function Land:checkProceduralPreconditions(goal)
+	local fact = resolve_destination(self.agent, goal)
+	if fact == nil then
+		return false
+	end
+	return utils.mission_reachable(self.agent, fact, self:cost(),
+					false)
+end
+
+--- On-task fuel expenditure for the GOAP plan cost: the approach,
+-- pattern, and landing at the maximum flow rate - fuel expended,
+-- never a gain, and agent-level context only (the A* calls cost()
+-- with no arguments).
+-- @return number the approach allowance in kg
+function Land:cost()
+	local acdesc = self.agent:getDescKey("desc")
+	if acdesc == nil then
+		return 0
+	end
+	return acdesc.Kmax*APPROACH_TIME
 end
 
 --- Calculate the distance from the destination at which the group is
@@ -151,10 +212,20 @@ function Land:setRoute()
 	})
 end
 
---- Snapshot the destination and in-range state.
+--- Snapshot the destination and in-range state. The destination is
+-- the plan goal's ATNODETYPE resolution - the same resolution as
+-- the plan-time mission check, so plan time and enter time agree by
+-- construction (if the best homebase fact changed mid-flight, enter
+-- re-picks the survivor). The desc "destination" channel is gone:
+-- the plan goal's WS is the destination authority.
 function Land:enter()
 	InAir.enter(self)
-	self.destination = self.agent:getDescKey("destination")
+	self.destination = resolve_destination(self.agent,
+		self.agent:getPlan():getGoal():WS())
+	self.destresolved = self.destination ~= nil
+	if not self.destresolved then
+		return
+	end
 	self:calcInRange()
 	self.inrange = false
 	self.landcmd = false
@@ -174,6 +245,12 @@ end
 -- @return Action.Result.CONTINUE while landing,
 --   Action.Result.SUCCESS once landed
 function Land:isComplete()
+	if not self.destresolved then
+		-- the destination fact left memory between planning
+		-- and entry: the route cannot be commanded
+		return Action.Result.FAIL
+	end
+
 	if self.inrange == false then
 		local dist = vector.distance(
 			vector.Vec3(self.destination:getPosition()),

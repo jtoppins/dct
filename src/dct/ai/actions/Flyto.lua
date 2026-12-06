@@ -2,12 +2,19 @@
 
 --- Flyto action base class. Shared behavior of the Flyto* move
 -- actions: resolve the goal's destination fact in the agent's memory,
--- command a direct route to its position, and record the destination
--- for a follow-on terminal action to consume. Like every Flyto
--- action this completes when the route has been commanded, not on
--- arrival: the in-range threshold belongs to the terminal action,
--- which varies by purpose (Land's approach distance, A2ARefuel's 5NM
--- join-up).
+-- gate it on the FlightPath sensor's avoidance route (`fact.path ~= nil`),
+-- and render that path into typed DCS waypoints - corners become
+-- TURNING_POINTs (the AI anticipates and cuts, aligned with the
+-- squared geometry), the destination overfly point becomes a
+-- FLY_OVER_POINT (the AI must arrive before turning; in-range
+-- triggers depend on it). Speeds and altitudes come straight from
+-- the flight-profile computation's legs - ground speeds per DCS
+-- setSpeed/Route semantics - so the renderer adds no policy of its
+-- own and the planner certifies reachability for exactly the profile
+-- the AI is commanded to fly. Like every Flyto action this completes
+-- when the route has been commanded, not on arrival: the in-range
+-- threshold belongs to the terminal action, which varies by purpose
+-- (Land's approach distance, A2ARefuel's 5NM join-up).
 --
 -- The base class is exported but never registered in the actions
 -- registry and is never added to an agent; the concrete FlytoNode,
@@ -16,32 +23,15 @@
 -- layers: the registry keeps Flyto actions off non-aircraft agents
 -- (appliesTo), and the procedural precondition below fails for
 -- agents without the Air attribute.
---
--- TODO: pathfinding. Direct routes to the destination approximate
--- path finding. The future fix is a sensor that attaches a path to
--- the destination fact (`fact.path`); it should validate cheaply
--- each tick, recompute only on invalidation or TTL expiry, return
--- back-pressure on heavy work, and invalidate when the destination
--- moves, the agent drifts off the computation origin, the fact is
--- retired, or the TTL expires. Flyto can consume `fact.path` then
--- without another rename.
 -- @classmod dct.ai.actions.Flyto
 
 local class   = require("dcsext.class")
-local WS      = require("dct.ai.WorldState")
 local exec    = require("dcsext.ai.exec")
 local Waypoint = require("dcsext.ai.Waypoint")
 local Route   = require("dcsext.ai.Route")
 local Action  = require("dct.interfaces.Action")
 local Fact    = require("dct.interfaces.Fact")
-local NodeFact = require("dct.objects.NodeFact")
 local utils   = require("dct.ai.utils")
-
---- Fixed-wing cruise altitude in meters (barometric).
-local FW_CRUISE_ALT = 7620
-
---- Helicopter cruise height above ground in meters (2000 ft).
-local HELI_CRUISE_AGL = 2000 * 0.3048
 
 local Flyto = class("Flyto", Action)
 
@@ -69,85 +59,41 @@ function Flyto:resolveFact(--[[goal]])
 	return nil
 end
 
---- Record the destination fact for a follow-on terminal action to
--- consume. The default records it under the agent's "destination"
--- desc key; specializations that feed no terminal action override
--- this as a no-op.
--- @param fact the destination fact
-function Flyto:setDestination(fact)
-	self.agent:setDescKey("destination", fact)
-end
-
 --- Cruise altitude and its DCS altitude reference for the route.
--- Fixed-wing aircraft cruise at a fixed 7620 m BARO. Helicopters
--- hold 2000 ft above ground via a RADIO altitude so DCS follows the
--- terrain along the route. Future path/route representations may
--- carry their altitude directly.
+-- Fixed-wing aircraft cruise at the cruisealt desc key (seeded by
+-- the Aircraft sensor as 80 percent of the service ceiling, with
+-- the fixed-wing figure as the missing-Hmax fallback), BARO.
+-- Helicopters hold 2000 ft above ground via a
+-- RADIO altitude so DCS follows the terrain along the route. The
+-- per-point alt hints of a path slot in inside the flight-profile
+-- computation, not here.
 -- @return cruise altitude in meters
 -- @return the AI.Task.AltitudeType of the altitude
 function Flyto:cruiseAlt()
 	if self.agent:hasAttribute("Helicopters") then
-		return HELI_CRUISE_AGL, AI.Task.AltitudeType.RADIO
+		return utils.HELI_CRUISE_AGL, AI.Task.AltitudeType.RADIO
 	end
-	return FW_CRUISE_ALT, AI.Task.AltitudeType.BARO
+	return self.agent:getDescKey("cruisealt") or utils.FW_CRUISE_ALT,
+	       AI.Task.AltitudeType.BARO
 end
 
---- Goal-dependent mission fuel beyond the route burn, in kg. Every
--- goal must reserve the minimum reserve fuel: for refuel
--- (STANCE==REFUELING with ATTARGET) and homebase
--- (ATNODETYPE==HOMEBASE) goals the destination is the point of
--- intended landing and the minimum reserve alone is added; for any
--- other goal the mission must also include a return reserve
--- computed from the destination via utils.fuel_bingo.
---
--- The hook keys off the goal's world state symbols because planning
--- hands procedural preconditions a synthesized goal state (see
--- `GOAPGraph:handle_action`), not a stable goal identity; today
--- plan-time and enter-time reads agree because no action carries a
--- STANCE or ATNODETYPE precondition.
--- @param goal the goal world state being planned for
--- @param destpos the destination position
--- @param fuelMassMax the acting unit type's max internal fuel mass
--- @return reserve fuel mass in kg, or nil if it cannot be computed
-function Flyto:reserveFor(goal, destpos, fuelMassMax)
-	local reservemass = utils.fuel_perf(self.agent)
-	if reservemass == nil then
-		return nil
-	end
-
-	local stance = goal:get(WS.ID.STANCE)
-	local attarget = goal:get(WS.ID.ATTARGET)
-	if stance ~= nil and stance.value == WS.STANCE.REFUELING and
-	   attarget ~= nil then
-		return reservemass
-	end
-
-	local nodetype = goal:get(WS.ID.ATNODETYPE)
-	if nodetype ~= nil and
-	   nodetype.value == NodeFact.TYPES.HOMEBASE then
-		return reservemass
-	end
-
-	local bingopct = utils.fuel_bingo(self.agent, destpos)
-	if bingopct == nil then
-		return nil
-	end
-	return bingopct * fuelMassMax
-end
-
---- Check the agent can reach the fact's position with the fuel it
--- has, holding the goal-dependent reserve in kg. Every goal carries
--- at least the minimum reserve; default goals add the return-to-home
--- reserve computed from the destination (via utils.fuel_bingo).
--- Fails when the agent has no live position, no FUEL fact, missing
--- performance/homebase data, or insufficient fuel. The FUEL fact
--- refreshes on the Aircraft sensor's cadence, so at planning time
--- the check reads a value up to one refresh interval stale; enter()
--- rechecks the same facts at command time.
--- @param goal the goal world state being planned for
+--- Check the agent can reach the fact with the fuel it has, holding
+-- the minimum reserve in kg. The outbound burn is the flight profile
+-- of the destination fact's remaining path, projected from the
+-- agent's current position - the exact polyline and wind-aware
+-- ground speeds the renderer commands, by construction. This is the
+-- move's half of the fuel split: outbound reachability plus the
+-- minimum reserve only; the return leg and the on-task fuel belong
+-- to the terminal action that knows its own mission semantics (see
+-- `utils.mission_reachable`). Fails when the agent has no live
+-- position, no FUEL fact, a pathless destination, missing
+-- performance data, or insufficient fuel. The FUEL fact refreshes on
+-- the Aircraft sensor's cadence, so at planning time the check reads
+-- a value up to one refresh interval stale; enter() rechecks the
+-- same facts at command time.
 -- @param fact the destination fact
 -- @return true when the destination is within fuel range
-function Flyto:canReach(goal, fact)
+function Flyto:canReach(fact)
 	local pos = self.agent:getPoint()
 	if pos == nil then
 		return false
@@ -158,26 +104,31 @@ function Flyto:canReach(goal, fact)
 		return false
 	end
 
-	local burn, fuelMassMax = utils.fuel_route_burn(self.agent,
-							pos,
-							fact:getPosition())
-	if burn == nil then
+	local reservemass, _, acdesc = utils.fuel_perf(self.agent)
+	if reservemass == nil then
 		return false
 	end
 
-	local reserve = self:reserveFor(goal, fact.position.value, fuelMassMax)
-	if reserve == nil then
+	if fact.path == nil then
 		return false
 	end
-	return fuelfact.value.value * fuelMassMax >= burn + reserve
+	local profile = utils.flightprofile(self.agent, fact.path, pos)
+	if profile == nil then
+		return false
+	end
+
+	return fuelfact.value.value * acdesc.fuelMassMax >=
+	       profile.fuel + reservemass
 end
 
 --- Common procedural guards: the agent must be an aircraft, the
--- goal's destination fact must exist in memory with a known
--- position, and the destination must be within fuel range. The fuel
--- check failing here keeps GOAP from selecting the goal at all; an
--- unplannable goal leaves the planner with the idle fallback and
--- whatever route the aircraft was last commanded.
+-- goal's destination fact must exist in memory with a known position
+-- and a FlightPath-sensor route (`fact.path ~= nil` - a destination without
+-- one is not plannable, e.g. a fully enclosed one), and the
+-- destination must be within fuel range. The gate failing here keeps
+-- GOAP from selecting the goal at all; an unplannable goal leaves
+-- the planner with the idle fallback and whatever route the aircraft
+-- was last commanded.
 -- @param goal the goal world state being planned for
 -- @return true when the action may be planned
 function Flyto:checkProceduralPreconditions(goal)
@@ -186,46 +137,93 @@ function Flyto:checkProceduralPreconditions(goal)
 	end
 
 	local fact = self:resolveFact(goal)
-	if fact == nil or fact:getPosition() == nil then
+	if fact == nil or fact:getPosition() == nil or fact.path == nil then
 		return false
 	end
 
-	return self:canReach(goal, fact)
+	return self:canReach(fact)
 end
 
---- Route the agent to the goal's destination fact. Re-checks the
--- destination's validity and fuel reachability so a fact or fuel
--- state change between planning and entry fails the action instead
--- of tasking a stale route. Fails without commanding anything when
--- the checks fail.
+--- Render the flight profile's computed legs into typed waypoints:
+--- DCS I/O over the profile, no policy here. The profile's point
+--- list is the priced polyline - the projected start leading, the
+--- remaining fixes behind it - so the renderer and the planner
+--- certify exactly the same route. Each waypoint flies its
+--- departing leg; the destination has none and uses its arriving
+--- leg. Corners render TURNING_POINT (the AI anticipates and cuts,
+--- aligned with the squared geometry), the overfly destination
+--- renders FLY_OVER_POINT (the AI must arrive before turning;
+--- in-range triggers depend on it).
+-- @param profile the flight-profile computation over the path
+-- @param alttype the AI.Task.AltitudeType the policy altitudes fly at
+-- @param name the waypoints' name
+-- @treturn array of dcsext.ai.Waypoint
+local function build_waypoints(profile, alttype, name)
+	local wpts = {}
+	for j = 1, #profile.points do
+		local leg = profile.legs[j] or profile.legs[#profile.legs]
+		local kind = "corner"
+		if j > 1 then
+			kind = profile.points[j].kind
+		end
+		local action = Waypoint.wpAction.TURNING_POINT
+		if kind == "overfly" then
+			action = Waypoint.wpAction.FLY_OVER_POINT
+		end
+		local wpt = Waypoint(profile.points[j].pos,
+				     Waypoint.wpType.TURNING_POINT,
+				     action, leg.gs, name)
+		wpt:setAlt(leg.alt, alttype)
+		wpts[#wpts + 1] = wpt
+	end
+	return wpts
+end
+
+--- Render the destination fact's path into typed waypoints and route
+-- the agent along it. Re-checks the destination's validity and fuel
+-- reachability so a fact or fuel state change between planning and
+-- entry fails the action instead of tasking a stale route; a path
+-- retired in that window fails the same way. Fails without
+-- commanding anything when the checks fail.
+--
+-- The route is DCS I/O over the flight profile's computed legs, with
+-- the projected start waypoint leading - the profile prices and
+-- renders from the agent's actual position, so the commanded route
+-- is always the remaining mission.
 function Flyto:enter()
 	self.complete = Action.Result.CONTINUE
 	local goal = self.agent:getPlan():getGoal():WS()
 
 	local fact = self:resolveFact(goal)
-	if fact == nil or fact:getPosition() == nil then
+	if fact == nil or fact:getPosition() == nil or fact.path == nil then
 		self.complete = Action.Result.FAIL
 		return
 	end
 
-	if not self:canReach(goal, fact) then
+	if not self:canReach(fact) then
 		self.complete = Action.Result.FAIL
 		return
 	end
 
-	local wpt = Waypoint(fact:getPosition(),
-			     Waypoint.wpType.TURNING_POINT,
-			     Waypoint.wpAction.TURNING_POINT,
-			     self.agent:getDescKey("cruisespeed"),
-			     self.__clsname)
-	wpt:setAlt(self:cruiseAlt())
-	local route = Route(true, {wpt})
+	local pos = self.agent:getPoint()
+	if pos == nil then
+		self.complete = Action.Result.FAIL
+		return
+	end
+	local profile = utils.flightprofile(self.agent, fact.path, pos)
+	if profile == nil then
+		self.complete = Action.Result.FAIL
+		return
+	end
+
+	local _, alttype = self:cruiseAlt()
+	local route = Route(true, build_waypoints(profile, alttype,
+						  self.__clsname))
 	local rtask, rtype = route:get()
 
 	self.agent:doTasksForeachGroup({
 		exec.wrapTask(rtask, rtype),
 	})
-	self:setDestination(fact)
 	self.complete = Action.Result.SUCCESS
 end
 

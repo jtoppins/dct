@@ -89,14 +89,14 @@ end
 
 local function mkhomebase(name, conf, x, z)
 	local fact = NodeFact(name, conf, NodeFact.TYPES.HOMEBASE)
-	fact.position = vector.Vec3.new(x, 0, z)
+	fact:setPosition(vector.Vec3.new(x, 0, z))
 	return fact
 end
 
 local function mkchar(name, x, z)
-	local fact = CharacterFact(name, 1, "KC-135")
-	fact.position = vector.Vec3.new(x, 0, z)
-	fact.owner = 2
+	local fact = CharacterFact(name, Fact.OBJKIND.AGENT, 1, "KC-135")
+	fact:setPosition(vector.Vec3.new(x, 0, z))
+	fact:setOwner(2)
 	return fact
 end
 
@@ -108,7 +108,7 @@ local function charkey(name)
 end
 
 local function mkthreat(name, x, z, r)
-	return ThreatFact(name, 1, "SAM SR", "Group",
+	return ThreatFact(name, "Group", 1, "SAM SR",
 			  { x = x, y = 0, z = z, }, r, 1)
 end
 
@@ -121,7 +121,7 @@ end
 
 local function mknode(name, x, z)
 	local fact = NodeFact(name, 1, NodeFact.TYPES.INVALID)
-	fact.position = vector.Vec3.new(x, 0, z)
+	fact:setPosition(vector.Vec3.new(x, 0, z))
 	return fact
 end
 
@@ -150,7 +150,7 @@ local function clearance(points, threat, margin)
 	for i = 1, #points - 1 do
 		local d = pathfind.segdist(vector.Vec2(points[i].pos),
 					   vector.Vec2(points[i + 1].pos),
-					   vector.Vec2(threat.position)) -
+					   vector.Vec2(threat:getPosition())) -
 			  margin
 		if d < worst then
 			worst = d
@@ -268,7 +268,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		agent:setFact(threatkey("dup"),
 			      mkthreat("dup", 10000, 0, 3000))
 		agent:setFact("threat:Unit.dup",
-			      ThreatFact("dup", 1, "SAM SR", "Unit",
+			      ThreatFact("dup", "Unit", 1, "SAM SR",
 					  { x = 12000, y = 0, z = 4000, },
 					  2000, 1))
 
@@ -381,7 +381,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		assert.is_true(sensor:setup())
 		local tanker = agent:getFact(charkey("tanker-1"))
 		local t1 = agent:getFact(threatkey("sam-1"))
-		local center = vector.Vec2(t1.position)
+		local center = vector.Vec2(t1:getPosition())
 		local ring = t1.radius + MARGIN
 
 		-- the route's last fix tangent to the threat ring is
@@ -654,7 +654,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local t2 = agent:getFact(threatkey("sam-2"))
 		assert.is_true(clearance(fullpoly({
 			points = tanker.retpath.points,
-			origin = tanker.position,
+			origin = tanker:getPosition(),
 		}), t2, MARGIN) > -1e-3)
 	end)
 
@@ -679,7 +679,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		assert.is_not_nil(tanker.retpath)
 		assert.is_true(clearance(fullpoly({
 			points = tanker.retpath.points,
-			origin = tanker.position,
+			origin = tanker:getPosition(),
 		}), t3, MARGIN) > -1e-3)
 	end)
 end)

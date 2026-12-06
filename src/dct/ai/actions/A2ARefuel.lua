@@ -29,6 +29,13 @@ local HOLD_POS = { x = 1852, y = 152.4, z = -152.4, }
 -- (5NM here, a future attack action may use 40NM).
 local JOINUP_DIST = 9300 -- 5NM in meters
 
+--- On-task fuel for the join-up and formation hold, in kg: a small
+-- fixed expenditure - the tanking-time estimate is deferred until a
+-- tanking-rate figure exists rather than guessed. Never a gain: the
+-- receiver's tanking is a fuel gain and must not price negative
+-- (the A* is not negative-edge-safe).
+local HOLD_OVERHEAD = 50
+
 --- Command the post-refuel formation hold on the stashed tanker;
 -- fires once, on the SUCCESS transition of isComplete(). A tanker
 -- that has left the world, or whose fact left memory, is skipped and
@@ -117,10 +124,15 @@ end
 -- The goal's ATTARGET value is the fact's memory name; the DCS
 -- group resolves through the fact's object name.
 -- Giveable-fuel freshness is FindTanker's 600 s responsibility
--- and is deliberately not re-read here.
+-- and is deliberately not re-read here. The mission fuel check
+-- covers the outbound burn, this terminal's on-task cost, and the
+-- minimum reserve - no return leg: the refuel plan ends at the
+-- tanker and the mission's return belongs to the mission's own
+-- plan (the old move-side STANCE guess, now this terminal's
+-- knowledge).
 -- @param goal the goal world state being planned for
 -- @return true when the tanker fact and a live airborne tanker
---   group both exist
+--   group both exist and the mission is fuel-feasible
 function A2ARefuel:checkProceduralPreconditions(goal)
 	local key = goal:get(WS.ID.ATTARGET).value
 	local fact = self.agent:getFact(key)
@@ -133,12 +145,29 @@ function A2ARefuel:checkProceduralPreconditions(goal)
 		return false
 	end
 
+	local usable = false
 	for _, unit in ipairs(grp:getUnits()) do
 		if utils.is_unit_live(unit) and unit:inAir() then
-			return true
+			usable = true
+			break
 		end
 	end
-	return false
+	if not usable then
+		return false
+	end
+
+	return utils.mission_reachable(self.agent, fact, self:cost(),
+					false)
+end
+
+--- On-task fuel expenditure for the GOAP plan cost: the join-up and
+-- formation hold overhead - fuel expended, never a gain (the
+-- receiver's tanking is a fuel gain and must not price negative),
+-- and agent-level context only (the A* calls cost() with no
+-- arguments).
+-- @return number the join-up and hold expenditure in kg
+function A2ARefuel:cost()
+	return HOLD_OVERHEAD
 end
 
 --- Snapshot the tanker fact position and leave the FlytoTarget route

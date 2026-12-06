@@ -22,6 +22,24 @@ local UPDATE_TIME = 300
 -- flow at maximum (military) power.
 local RESERVETIME = 20 * 60 -- 20 minutes
 
+--- Cruise altitude policy: the fraction of the service ceiling the
+-- aircraft will be commanded to fly - a 50000 ft fighter ceiling
+-- commands 40000 ft. Missing Hmax falls back to utils.FW_CRUISE_ALT
+-- (non-error fallback style).
+local CRUISEALT_FRACTION = 0.8
+
+--- Afterburner climb-rate book figure in m/s (10000 ft/min) for
+-- afterburning types; never planned against for those.
+local AB_CLIMBRATE = 50.8
+
+--- Share of the VyMax book figure for non-afterburning types: a
+-- clean-book figure at half fuel is achievable.
+local VYMAX_FRACTION = 0.6
+
+--- Climb-rate fallback in m/s when no book figure exists; a slower
+-- assumed climb means longer at Kmax burn, so the conservative end.
+local CLIMBRATE_DEFAULT = 5
+
 --- Find the lowest fuel fraction over all live units of the agent.
 local function find_lowest_fuel(agent)
 	local fuel = 100
@@ -91,11 +109,41 @@ local function seed_airdata(agent, acdesc)
 		ratio = 0.75
 	end
 
-	-- TODO: cruisespeed is a sea-level figure; a TAS adjustment
-	-- for cruise altitude is not applied yet
+	-- cruisespeed remains the sea-level CAS policy input; the
+	-- CAS -> TAS -> ground speed conversion happens per leg at
+	-- consumption time in utils.flightprofile
+	-- (dcsext.world.unit.CAStoGS), which resolves the leg
+	-- altitude and winds itself
 	agent:setDescKey("cruisespeed", speedmax * ratio)
 	agent:setDescKey("reservefuel", RESERVETIME * acdesc.Kmax)
 	agent:setDescKey("refuelpct", 0.85)   -- fuel fraction to refuel to
+
+	-- cruise altitude: the maximum height the aircraft will be
+	-- commanded to fly at the policy fraction of the service
+	-- ceiling; missing Hmax falls back to the constant
+	-- (non-error fallback style). Documented refinement: per-phase
+	-- CAS policies slot in inside the flight-profile computation,
+	-- the single point of change
+	agent:setDescKey("cruisealt",
+			 acdesc.Hmax and CRUISEALT_FRACTION * acdesc.Hmax
+			 or utils.FW_CRUISE_ALT)
+
+	-- climb rate policy: VyMax is a book figure, achievable clean
+	-- at half fuel (F-15C: 51000 ft/min) - never plan against it
+	-- for afterburning types, which get a conservative 10000
+	-- ft/min instead; non-afterburning types get 60 percent of
+	-- the book figure; a missing figure defaults low, since a
+	-- slower assumed climb means longer at Kmax burn and more
+	-- fuel reserved
+	local climbrate
+	if acdesc.Kab ~= nil and acdesc.Kab > 0 then
+		climbrate = AB_CLIMBRATE
+	elseif acdesc.VyMax ~= nil then
+		climbrate = VYMAX_FRACTION * acdesc.VyMax
+	else
+		climbrate = CLIMBRATE_DEFAULT
+	end
+	agent:setDescKey("climbrate", climbrate)
 end
 
 --- Seed the agent's description with aircraft performance data.
@@ -244,9 +292,40 @@ local function set_homebase_fact(agent)
 end
 
 --- Seed the bingo fact, the fuel percentage at which the agent wants
--- to be home.
+-- to be home: the minimum reserve plus the burn of the leg home.
+-- The leg home is the best homebase fact's remaining path burn from
+-- the agent's current position (wind-aware, flow-weighted, via the
+-- flight profile's progress projection) once the FlightPath sensor
+-- has seeded the fact's path; inside the pre-setup seed window the
+-- burn is the straight line at sea-level flow, no derate -
+-- conservative, and negligible in practice, since a freshly spawned
+-- agent sits near its homebase.
 local function set_bingo_fact(agent)
-	local bingo = utils.fuel_bingo(agent, agent:getPoint())
+	local home = utils.find_best_fact(agent, utils.is_homebase_fact,
+					  utils.max_obj_confidence)
+	local burnmass
+
+	if home ~= nil and home:getPosition() ~= nil then
+		local point = agent:getPoint()
+		if home.path ~= nil and point ~= nil then
+			local profile = utils.flightprofile(agent,
+							    home.path,
+							    point)
+			if profile ~= nil then
+				burnmass = profile.fuel
+			end
+		end
+		if burnmass == nil then
+			local routetime = vector.distance(
+				vector.Vec2(point),
+				vector.Vec2(home:getPosition())) /
+				     agent:getDescKey("cruisespeed")
+			burnmass = agent:getDescKey("desc").Kmax *
+				   routetime
+		end
+	end
+
+	local bingo = utils.fuel_bingo(agent, burnmass)
 	agent:setFact(Fact.KEYS.BINGO, ValueFact(bingo, 1))
 end
 

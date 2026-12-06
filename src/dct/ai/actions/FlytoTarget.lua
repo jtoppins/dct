@@ -33,17 +33,13 @@ end
 
 --- The goal's ATTARGET value is the target fact's memory name
 -- (its `getName` key), so this is a direct memory-key lookup
--- rather than an identity scan of the fact set.
+-- rather than an identity scan of the fact set. No destination
+-- desc key is recorded: the plan goal's WS is the destination
+-- authority, read by the corridor check and any follow-on action.
 -- @param goal the goal world state being planned for
 -- @return the goal's target fact, or nil when it is unknown
 function FlytoTarget:resolveFact(goal)
 	return self.agent:getFact(goal:get(WS.ID.ATTARGET).value)
-end
-
---- Feed no terminal action; the destination desc key stays
--- untouched.
--- @param fact the destination fact (ignored)
-function FlytoTarget:setDestination(--[[fact]])
 end
 
 return FlytoTarget
