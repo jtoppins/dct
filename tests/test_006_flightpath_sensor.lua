@@ -1,0 +1,685 @@
+-- SPDX-License-Identifier: LGPL-3.0
+
+require("dcsext")
+
+local vector     = require("dcsext.vector")
+local goap       = require("dcsext.containers.goap")
+local pathfind   = require("dct.ai.pathfind")
+local Fact       = require("dct.interfaces.Fact")
+local WS         = require("dct.ai.WorldState")
+local NodeFact   = require("dct.objects.NodeFact")
+local CharacterFact = require("dct.objects.CharacterFact")
+local ThreatFact = require("dct.objects.ThreatFact")
+local ValueFact  = require("dct.objects.ValueFact")
+local FlightPath = require("dct.ai.sensors.FlightPath")
+
+local TTL = 300 -- matches the sensor's TTL constant
+local MARGIN = 2778 -- matches the sensor's margin constant
+
+-- fake agent: just the memory, desc-key, position, and plan surface
+-- the FlightPath sensor reads. There is deliberately no world state
+-- here - if the sensor wrote world state it would error, pinning the
+-- facts-only contract by construction.
+local function mkagent(x, z)
+	local agent = {
+		_memory   = {},
+		_factcntr = 1,
+		_point    = { x = x or 0, y = 0, z = z or 0, },
+		_plan     = nil,
+		desc      = {},
+	}
+
+	function agent:setFact(key, fact)
+		if key == nil then
+			key = self._factcntr
+			self._factcntr = self._factcntr + 1
+		end
+		self._memory[key] = fact
+		return key
+	end
+
+	function agent:getFact(key)
+		return self._memory[key]
+	end
+
+	function agent:getPlan()
+		return self._plan
+	end
+
+	function agent:iterateFacts(filter)
+		filter = filter or function() return true end
+		local fnext = function(state, index)
+			local idx = index
+			local fact
+			repeat
+				idx, fact = next(state, idx)
+				if fact == nil then
+					return nil
+				end
+			until(filter(fact))
+			return idx, fact
+		end
+		return fnext, self._memory, nil
+	end
+
+	function agent:getDescKey(key)
+		return self.desc[key]
+	end
+
+	function agent:getPoint()
+		return self._point
+	end
+
+	return agent
+end
+
+-- stub plan: the goal's WS carries the given property, the channel
+-- the sensor resolves the executed route from
+local function mkplan(prop)
+	return {
+		getGoal = function()
+			return {
+				WS = function()
+					return goap.WorldState({ prop })
+				end,
+			}
+		end,
+	}
+end
+
+local function mkhomebase(name, conf, x, z)
+	local fact = NodeFact(name, conf, NodeFact.TYPES.HOMEBASE)
+	fact.position = vector.Vec3.new(x, 0, z)
+	return fact
+end
+
+local function mkchar(name, x, z)
+	local fact = CharacterFact(name, 1, "KC-135")
+	fact.position = vector.Vec3.new(x, 0, z)
+	fact.owner = 2
+	return fact
+end
+
+-- the memory name mkchar's facts compose (CharacterFact's default
+-- kind is Agent); pinned literally so a getName composition change
+-- fails here
+local function charkey(name)
+	return "Agent." .. name
+end
+
+local function mkthreat(name, x, z, r)
+	return ThreatFact(name, 1, "SAM SR", "Group",
+			  { x = x, y = 0, z = z, }, r, 1)
+end
+
+-- the memory name mkthreat's facts compose ("threat:" .. kind ..
+-- "." .. name, the fixture's kind being "Group"); pinned literally
+-- so a getName composition change fails here
+local function threatkey(name)
+	return "threat:Group." .. name
+end
+
+local function mknode(name, x, z)
+	local fact = NodeFact(name, 1, NodeFact.TYPES.INVALID)
+	fact.position = vector.Vec3.new(x, 0, z)
+	return fact
+end
+
+-- main scenario: agent at the origin, a homebase 20 km south, a
+-- tanker 20 km east, a threat ring on the outbound line and a bigger
+-- one on the return line. All distances leave the default buffer
+-- (1.5 NM) room to detour; each detour around a single ring yields
+-- three corner points plus the overfly destination.
+local function mkfixture()
+	local agent = mkagent()
+	agent:setFact("home-1", mkhomebase("home-1", 1, 0, -20000))
+	agent:setFact(charkey("tanker-1"),
+		      mkchar("tanker-1", 20000, 0))
+	agent:setFact(threatkey("sam-1"),
+		      mkthreat("sam-1", 7000, 0, 3000))
+	agent:setFact(threatkey("sam-2"),
+		      mkthreat("sam-2", 10000, -10000, 4000))
+	return agent
+end
+
+--- Minimum clearance of a tagged-points polyline against a threat
+--- ring expanded by the margin; negative means clipped. Points are
+--- Vec3 and project to the 2D route plane (world x/z) first.
+local function clearance(points, threat, margin)
+	local worst = math.huge
+	for i = 1, #points - 1 do
+		local d = pathfind.segdist(vector.Vec2(points[i].pos),
+					   vector.Vec2(points[i + 1].pos),
+					   vector.Vec2(threat.position)) -
+			  margin
+		if d < worst then
+			worst = d
+		end
+	end
+	return worst
+end
+
+--- The full stored polyline of a path entry - the origin leading
+--- the tagged points - for clearance checks.
+local function fullpoly(path)
+	local pts = { { pos = path.origin, }, }
+	for _, p in ipairs(path.points) do
+		pts[#pts + 1] = p
+	end
+	return pts
+end
+
+describe("dct.ai.sensors.FlightPath", function()
+
+	before_each(function()
+		dcsem.setTime(0)
+	end)
+
+	it("runs at order 40", function()
+		local sensor = FlightPath(mkagent())
+		assert.is_equal(40, sensor.order)
+	end)
+
+	it("is pure geometry - no atmosphere calls", function()
+		stub(atmosphere, "getWind")
+		stub(atmosphere, "getTemperatureAndPressure")
+
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		assert.is_false(sensor:update())
+
+		assert.spy(atmosphere.getWind).was_not.called()
+		assert.spy(atmosphere.getTemperatureAndPressure).
+			was_not.called()
+	end)
+
+	it("paths every candidate synchronously at setup", function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		local tanker = agent:getFact(charkey("tanker-1"))
+		assert.is_not_nil(tanker.path)
+		-- detour around the outbound threat: three corners and
+		-- the overfly destination
+		assert.is_equal(4, #tanker.path.points)
+		assert.is_equal("corner", tanker.path.points[1].kind)
+		assert.is_equal("corner", tanker.path.points[2].kind)
+		assert.is_equal("corner", tanker.path.points[3].kind)
+		assert.is_equal("overfly", tanker.path.points[4].kind)
+		assert.is_equal(20000, tanker.path.points[4].pos.x)
+		assert.is_not_nil(tanker.path.origin)
+		assert.is_equal(0, tanker.path.origin.x)
+		assert.is_not_nil(tanker.path.sig)
+		assert.is_equal(0, tanker.path.time)
+
+		-- the homebase is a candidate too; its direct route is a
+		-- bare overfly point and it owes no return leg
+		local home = agent:getFact("home-1")
+		assert.is_not_nil(home.path)
+		assert.is_equal(1, #home.path.points)
+		assert.is_equal("overfly", home.path.points[1].kind)
+		assert.is_nil(home.retpath)
+
+		-- obstacle clearance of the outbound detour against the
+		-- expanded ring (tangency allowed)
+		local t1 = agent:getFact(threatkey("sam-1"))
+		assert.is_true(clearance(fullpoly(tanker.path), t1,
+					 MARGIN) > -1e-3)
+		-- it never enters a ring, so the entry records no
+		-- exposure
+		assert.is_true(tanker.path.risk < 1)
+	end)
+
+	it("scans Node and Character candidates, excludes the rest",
+	function()
+		local agent = mkfixture()
+		agent:setFact(Fact.KEYS.FUEL, ValueFact(50, 1))
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		assert.is_nil(agent:getFact(Fact.KEYS.FUEL).path)
+		assert.is_nil(agent:getFact(
+			threatkey("sam-1")).path)
+		assert.is_not_nil(agent:getFact(charkey("tanker-1")).path)
+		assert.is_not_nil(agent:getFact("home-1").path)
+	end)
+
+	it("keeps threats in their own key namespace", function()
+		local agent = mkagent()
+		agent:setFact(charkey("tanker-1"),
+			      mkchar("tanker-1", 20000, 0))
+		agent:setFact(threatkey("sam-1"),
+			      mkthreat("sam-1", 10000, 0, 3000))
+
+		-- the threat fact is an obstacle, not a candidate: the
+		-- path runs to the tanker and avoids the ring
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		assert.is_nil(agent:getFact(
+			threatkey("sam-1")).path)
+		assert.is_not_nil(agent:getFact(charkey("tanker-1")).path)
+	end)
+
+	it("fingerprints threats by memory name and position", function()
+		local agent = mkagent()
+		agent:setFact("dest-1", mknode("dest-1", 20000, 0))
+		agent:setFact(threatkey("dup"),
+			      mkthreat("dup", 10000, 0, 3000))
+		agent:setFact("threat:Unit.dup",
+			      ThreatFact("dup", 1, "SAM SR", "Unit",
+					  { x = 12000, y = 0, z = 4000, },
+					  2000, 1))
+
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		local sig = agent:getFact("dest-1").path.sig
+
+		-- the memory name (the fact's getName) leads each entry
+		-- and the position's standard representation follows;
+		-- a same-named Group and Unit threat coexist
+		assert.is_not_nil(string.find(sig,
+			"threat:Group.dup|(10000, 0, 0)|3000", 1, true))
+		assert.is_not_nil(string.find(sig,
+			"threat:Unit.dup|(12000, 0, 4000)|2000", 1, true))
+	end)
+
+	it("serves pathless candidates one per tick", function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		agent:setFact(charkey("tanker-2"),
+			      mkchar("tanker-2", 25000, 5000))
+		agent:setFact(charkey("tanker-3"),
+			      mkchar("tanker-3", 22000, -8000))
+
+		-- one recompute per tick: tanker-2 first in key order
+		assert.is_true(sensor:update())
+		assert.is_not_nil(agent:getFact(charkey("tanker-2")).path)
+		assert.is_nil(agent:getFact(charkey("tanker-3")).path)
+
+		assert.is_true(sensor:update())
+		assert.is_not_nil(agent:getFact(charkey("tanker-3")).path)
+
+		-- nothing stale: back-pressure off
+		assert.is_false(sensor:update())
+	end)
+
+	it("never agent-position-checks without an executed route",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		-- the agent displaces far past any historical drift
+		-- epsilon with no plan under execution: nothing is
+		-- stale, no corridor exists, the entries keep their
+		-- origins - route progress is not displacement, and
+		-- inactive candidates absorb staleness at pricing time
+		agent._point = { x = 0, y = 0, z = 40000, }
+		assert.is_false(sensor:update())
+		assert.is_equal(0,
+			agent:getFact(charkey("tanker-1")).path.origin.z)
+		assert.is_equal(0,
+			agent:getFact("home-1").path.origin.z)
+	end)
+
+	it("holds within the executed route's corridor", function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
+						   charkey("tanker-1")))
+
+		-- three kilometers off the outbound leg is maneuvering
+		-- room, not an exit: cheap checks only, zero A* runs
+		agent._point = { x = 0, y = 0, z = 3000, }
+		assert.is_false(sensor:update())
+		assert.is_equal(0,
+			agent:getFact(charkey("tanker-1")).path.origin.z)
+		assert.is_false(sensor:update())
+	end)
+
+	it("splices a rejoin on a corridor exit; inactive candidates untouched",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
+						   charkey("tanker-1")))
+		dcsem.setTime(50)
+
+		-- well beyond the corridor of the executed route
+		agent._point = { x = 0, y = 0, z = 20000, }
+		assert.is_true(sensor:update())
+		local path = agent:getFact(charkey("tanker-1")).path
+		assert.is_equal(20000, path.origin.z)
+		assert.is_equal(50, path.time)
+
+		-- the downstream is untouched: the overfly destination
+		-- still terminates the route
+		assert.is_equal("overfly", path.points[#path.points].kind)
+		assert.is_equal(20000, path.points[#path.points].pos.x)
+		assert.is_equal(0, path.points[#path.points].pos.z)
+
+		-- the inactive homebase never fired an agent-position
+		-- trigger
+		assert.is_equal(0,
+			agent:getFact("home-1").path.origin.z)
+
+		-- the splice re-keyed the route to the agent: back
+		-- within corridor, nothing more to do
+		assert.is_false(sensor:update())
+	end)
+
+	it("rejoins from outside the corridor onto the ring-tangent fix",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		local tanker = agent:getFact(charkey("tanker-1"))
+		local t1 = agent:getFact(threatkey("sam-1"))
+		local center = vector.Vec2(t1.position)
+		local ring = t1.radius + MARGIN
+
+		-- the route's last fix tangent to the threat ring is
+		-- the rejoin fix this scenario aims the agent at
+		local fix
+		for _, p in ipairs(tanker.path.points) do
+			if math.abs(vector.distance(vector.Vec2(p.pos),
+				center) - ring) < 1 then
+				fix = p
+			end
+		end
+		assert.is_not_nil(fix)
+
+		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
+						   charkey("tanker-1")))
+		dcsem.setTime(50)
+		-- leave the corridor radially outward from the fix: the
+		-- nearest segment ends at the fix itself
+		local out = (vector.Vec2(fix.pos) - center) / ring
+		local pos = vector.Vec2(fix.pos) + out * 9000
+		agent._point = { x = pos.x, y = 0, z = pos.y, }
+
+		assert.is_true(sensor:update())
+		local path = tanker.path
+		-- the connector is the direct radial vector, so the
+		-- splice is the tangent fix plus the untouched
+		-- downstream
+		assert.is_equal(pos.x, path.origin.x)
+		assert.is_equal(pos.y, path.origin.z)
+		assert.is_equal(50, path.time)
+		assert.is_equal(2, #path.points)
+		assert.is_equal(fix.pos.x, path.points[1].pos.x)
+		assert.is_equal(fix.pos.z, path.points[1].pos.z)
+		assert.is_equal("overfly", path.points[2].kind)
+		assert.is_equal(20000, path.points[2].pos.x)
+
+		-- the radial approach and the preserved downstream are
+		-- tangent to the ring: tangency is not a clip, a
+		-- supported landing for the rejoin fix
+		assert.is_true(clearance(fullpoly(path), t1,
+					MARGIN) > -1e-3)
+		assert.is_false(sensor:update())
+	end)
+
+	it("prices a rejoin out of a ring the agent moved into",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
+						   charkey("tanker-1")))
+		dcsem.setTime(50)
+
+		-- the agent sits at the return leg threat's buffered
+		-- ring center (radius 4000 + the 2778 buffer) and well
+		-- beyond every segment of the executed route, so the
+		-- rejoin connector runs from inside the ring: any
+		-- minimum-cost exit pays exactly the radius in chord,
+		-- and the untouched downstream is ring-clear
+		agent._point = { x = 10000, y = 0, z = -10000, }
+		assert.is_true(sensor:update())
+		local path = agent:getFact(charkey("tanker-1")).path
+		assert.is_equal(10000, path.origin.x)
+		assert.is_equal(-10000, path.origin.z)
+		assert.is_equal("overfly",
+			path.points[#path.points].kind)
+		assert.is_equal(20000,
+			path.points[#path.points].pos.x)
+		-- the risk is recomputed over the stored polyline:
+		-- the connector's exit pays sam-2's buffered radius,
+		-- flown once, and nothing else bills
+		assert.is_true(math.abs(path.risk - 6778) < 1e-6)
+	end)
+
+	it("invalidates on a threat signature change", function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		local oldsig =
+			agent:getFact(charkey("tanker-1")).path.sig
+		local t1 = agent:getFact(threatkey("sam-1"))
+		t1.radius = 3500
+
+		-- the tanker sorts first in key order: its entries
+		-- re-key to the new signature, one candidate per tick
+		assert.is_true(sensor:update())
+		assert.is_not_equal(oldsig,
+			agent:getFact(charkey("tanker-1")).path.sig)
+
+		assert.is_true(sensor:update())
+		assert.is_equal(agent:getFact(charkey("tanker-1")).path.sig,
+			agent:getFact("home-1").path.sig)
+		assert.is_false(sensor:update())
+	end)
+
+	it("invalidates on a best-homebase identity change", function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		-- a new, farther homebase composed (pathless, fast lane
+		-- first), then the old one is lost: the best homebase
+		-- identity flips
+		agent:setFact("home-2", mkhomebase("home-2", 1,
+						   40000, -20000))
+		assert.is_true(sensor:update())
+		agent._memory["home-1"] = nil
+
+		dcsem.setTime(30)
+		assert.is_true(sensor:update())
+		local tanker = agent:getFact(charkey("tanker-1"))
+		assert.is_equal("home-2", tanker.retpath.home)
+		assert.is_equal(30, tanker.retpath.time)
+		-- the forward path was not stale and is untouched
+		assert.is_equal(0, tanker.path.time)
+		assert.is_false(sensor:update())
+	end)
+
+	it("invalidates on TTL expiry, one candidate per tick", function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		dcsem.setTime(TTL + 1)
+		assert.is_true(sensor:update())
+		-- the tanker sorts first in key order: its forward path
+		-- and return leg recompute together; the homebase is
+		-- still stale but waits its turn
+		assert.is_equal(TTL + 1,
+			agent:getFact(charkey("tanker-1")).path.time)
+		assert.is_equal(TTL + 1,
+			agent:getFact(charkey("tanker-1")).retpath.time)
+		assert.is_equal(0, agent:getFact("home-1").path.time)
+
+		assert.is_true(sensor:update())
+		assert.is_equal(TTL + 1,
+			agent:getFact("home-1").path.time)
+		assert.is_false(sensor:update())
+	end)
+
+	it("prices out of a ring the agent maneuvers into", function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		-- the agent ends up inside the outbound threat's
+		-- expanded ring (the planning envelope: 3000 m of
+		-- threat plus the 2778 m margin)
+		agent._point = { x = 7000, y = 0, z = 3000, }
+		dcsem.setTime(TTL + 1)
+
+		-- the TTL recompute paths out of the ring instead of
+		-- going routeless: nothing blocks, and the exit leaves
+		-- on a tangent anchor of the ring the agent sits in,
+		-- paying for the meters flown inside it
+		assert.is_true(sensor:update())
+		local path = agent:getFact(charkey("tanker-1")).path
+		assert.is_not_nil(path)
+		assert.is_equal(7000, path.origin.x)
+		assert.is_equal(3000, path.origin.z)
+		assert.is_equal(2, #path.points)
+		assert.is_equal("corner", path.points[1].kind)
+		assert.is_equal("overfly", path.points[2].kind)
+		assert.is_equal(20000, path.points[2].pos.x)
+		-- most of the exit is inside the ring it starts in
+		assert.is_true(path.risk > 3000)
+
+		-- the priced crossing still clears every other ring
+		local t2 = agent:getFact(threatkey("sam-2"))
+		assert.is_true(clearance(fullpoly(path), t2,
+					MARGIN) > -1e-3)
+
+		-- the homebase is stale too but waits its turn
+		assert.is_equal(0, agent:getFact("home-1").path.time)
+	end)
+
+	it("prices an exit from rings the agent is inside of",
+	function()
+		-- two overlapping rings both contain the agent: the
+		-- exit is priced through them and leaves on a tangent
+		-- anchor - no routeless outcome, no free egress
+		local agent = mkagent(2500, 0)
+		agent:setFact("dest-1", mknode("dest-1", 30000, 0))
+		agent:setFact(threatkey("pa"), mkthreat("pa", 0, 0, 3000))
+		agent:setFact(threatkey("pb"),
+			      mkthreat("pb", 6000, 0, 3000))
+
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		local path = agent:getFact("dest-1").path
+		assert.is_not_nil(path)
+		assert.is_equal(2500, path.origin.x)
+		assert.is_equal(4, #path.points)
+		assert.is_true(path.risk > 3000)
+	end)
+
+	it("always routes out of a pocket of rings", function()
+		-- three overlapping rings box the agent in without any
+		-- of them containing it: nothing blocks, so the
+		-- destination still routes - the pocket costs exposure
+		-- rather than feasibility
+		local agent = mkagent()
+		agent:setFact("dest-1", mknode("dest-1", 30000, 0))
+		agent:setFact(threatkey("pa"),
+			      mkthreat("pa", 7000, 0, 3422))
+		agent:setFact(threatkey("pb"),
+			      mkthreat("pb", -3500, 6062, 3422))
+		agent:setFact(threatkey("pc"),
+			      mkthreat("pc", -3500, -6062, 3422))
+
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		local path = agent:getFact("dest-1").path
+		assert.is_not_nil(path)
+		assert.is_true(path.risk > 0)
+
+		-- moving the agent changes nothing: position is not a
+		-- staleness input, so the stored pocket route stands
+		agent._point = { x = 15000, y = 0, z = 0, }
+		assert.is_false(sensor:update())
+		assert.is_equal(path, agent:getFact("dest-1").path)
+	end)
+
+	it("routes to a destination inside a threat ring", function()
+		-- destination-pruning is gone: a strike target inside
+		-- an IADS ring is reachable by construction, routed
+		-- around the ring with the final approach priced
+		-- inside it - and the retired pathrdest override
+		-- changes nothing, because the rule it tuned is gone
+		local agent = mkagent()
+		agent:setFact("dest-1", mknode("dest-1", 20000, 0))
+		agent:setFact(threatkey("sam-9"),
+			      mkthreat("sam-9", 13000, 0, 6000))
+
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		local dest = agent:getFact("dest-1")
+		assert.is_not_nil(dest.path)
+		assert.is_equal(2, #dest.path.points)
+		assert.is_true(dest.path.risk > 0)
+
+		agent.desc.pathrdest = 100
+		dcsem.setTime(TTL + 1)
+		assert.is_true(sensor:update())
+		assert.is_not_nil(dest.path)
+		assert.is_equal(2, #dest.path.points)
+		assert.is_true(dest.path.risk > 0)
+	end)
+
+	it("keeps a return leg priced through its own obstacles",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		local tanker = agent:getFact(charkey("tanker-1"))
+		assert.is_not_nil(tanker.retpath)
+		-- the leg home detours the return-line threat: three
+		-- corners and the overfly homebase, kept as a polyline
+		assert.is_equal(4, #tanker.retpath.points)
+		assert.is_equal("corner", tanker.retpath.points[1].kind)
+		assert.is_equal("overfly",
+			tanker.retpath.points[4].kind)
+		assert.is_equal(0, tanker.retpath.points[4].pos.x)
+		assert.is_equal(-20000, tanker.retpath.points[4].pos.z)
+		assert.is_equal("home-1", tanker.retpath.home)
+		assert.is_nil(tanker.retpath.origin)
+
+		local t2 = agent:getFact(threatkey("sam-2"))
+		assert.is_true(clearance(fullpoly({
+			points = tanker.retpath.points,
+			origin = tanker.position,
+		}), t2, MARGIN) > -1e-3)
+	end)
+
+	it("prices a ring near the forward destination", function()
+		-- the old R_dest rule dropped this ring from the
+		-- forward path only; with pruning gone it is part of
+		-- the obstacle set for both routes, so the leg out
+		-- rounds it instead of flying through it
+		local agent = mkfixture()
+		agent:setFact(threatkey("sam-3"),
+			      mkthreat("sam-3", 14000, 0, 2000))
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		local tanker = agent:getFact(charkey("tanker-1"))
+		local t3 = agent:getFact(threatkey("sam-3"))
+		assert.is_not_nil(tanker.path)
+		assert.is_true(clearance(fullpoly(tanker.path), t3,
+					MARGIN) > -1e-3)
+		assert.is_true(tanker.path.risk < 1)
+
+		assert.is_not_nil(tanker.retpath)
+		assert.is_true(clearance(fullpoly({
+			points = tanker.retpath.points,
+			origin = tanker.position,
+		}), t3, MARGIN) > -1e-3)
+	end)
+end)

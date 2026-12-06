@@ -238,8 +238,8 @@ describe("pathfind", function()
 				-1e-6)
 		end)
 
-		it("expands obstacles by the safety margin", function()
-			-- margin 1.5 on r=2: expanded ring 3.5, corner at
+		it("expands obstacles by the agent's buffer", function()
+			-- buffer 1.5 on r=2: expanded ring 3.5, corner at
 			-- (0, +-3.73632), total 21.35043
 			local r = pathfind.route({x=-10, y=0, z=0},
 						 {x=10, y=0, z=0},
@@ -257,85 +257,108 @@ describe("pathfind", function()
 				-1e-6)
 		end)
 
-		it("yields no path for an enclosed destination", function()
-			local r = pathfind.route({x=-30, y=0, z=0},
+		it("returns a priced path for an enclosed destination",
+		function()
+			-- nothing blocks: the destination inside the ring is
+			-- reachable. The route rounds the ring and pays only
+			-- for the leg it must still fly inside - less
+			-- exposure than the 25m straight-through chord
+			local r, risk = pathfind.route({x=-30, y=0, z=0},
 						 {x=10, y=0, z=0},
 						 {ob(0, 0, 15)}, {margin = 0})
-			assert.is_true(r == nil)
+			assert.is_true(r ~= nil)
+			assert.is_equal(3, #r)
+			assert.is_true(risk > 0)
+			assert.is_true(risk < 25)
 		end)
 
-		it("relaxes rings containing the search start", function()
-			-- the start's rings price as expensive terrain
-			-- instead of blocking: the direct vector out wins,
-			-- one leg crossing the ring - no anchors on it,
-			-- no detour fabricated
-			local r = pathfind.route({x=0, y=0, z=0},
+		it("takes the direct vector out of an in-ring start",
+		function()
+			-- a point inside a ring has no tangents to it, so a
+			-- lone ring the start sits in offers no anchors: the
+			-- direct vector out is the route, priced for the
+			-- meters flown inside - no detour fabricated, no
+			-- refusal
+			local r, risk = pathfind.route({x=0, y=0, z=0},
 						 {x=10, y=0, z=0},
 						 {ob(0, 0, 5)}, {margin = 0})
 			assert.is_true(r ~= nil)
 			assert.is_equal(2, #r)
 			assert.is_equal(0, r[1].pos.x)
 			assert.is_equal(10, r[2].pos.x)
+			-- center to edge: 5m of exposure
+			assert.is_true(math.abs(risk - 5) < TOL)
 		end)
 
-		it("keeps blocking rings hard from an in-ring start", function()
-			-- rings the start is NOT inside still block: the
-			-- route crosses the relaxed ring, priced, and
-			-- detours the blocking one
+		it("clears a second ring while exiting the first",
+		function()
+			-- the start sits inside the first ring and the
+			-- second sits on the straight line out: cutting the
+			-- second costs more than the detour, so the route
+			-- clears it (tangency allowed) while still paying
+			-- for the ring it is inside
 			local obs = { ob(0, 0, 5), ob(9, 0, 1.5), }
-			local r = pathfind.route({x=0, y=0, z=0},
+			local r, risk = pathfind.route({x=0, y=0, z=0},
 						 {x=18, y=0, z=0}, obs,
 						 {margin = 0})
 			assert.is_true(r ~= nil)
 			assert.is_true(clearance(r, {obs[2]}, 0) > -1e-6)
+			assert.is_true(risk > 0)
 		end)
 
-		it("drops blocked corners and reroutes", function()
-			-- a small ring sits exactly on the upper corner X of
-			-- the single-circle geometry, blocking the corner
-			-- sub-segments; the lower mirror must be routed
-			-- instead
+		it("rounds a clustered corner without entering it",
+		function()
+			-- the small ring overlaps the main one, so the two
+			-- cluster into a single envelope: the route rounds
+			-- the envelope (its anchors) and enters neither
+			-- member, so the risk stays zero - the synthetic
+			-- circle never bills the ground it swallowed, and
+			-- the corner the small ring used to block is simply
+			-- not part of the anchor set anymore
 			local obs = { ob(0, 0, 2), ob(0, 2.04124, 0.2), }
-			local r = pathfind.route({x=-10, y=0, z=0},
+			local r, risk = pathfind.route({x=-10, y=0, z=0},
 						 {x=10, y=0, z=0}, obs,
 						 {margin = 0})
 			assert.is_true(r ~= nil)
-			assert.is_true(math.abs(routelen(r) - 20.41241) <
-				TOL)
+			assert.is_true(risk < TOL)
 			assert.is_true(clearance(r, obs, 0) > -1e-6)
+			assert.is_true(math.abs(routelen(r) - 20.42142) <
+				TOL)
 		end)
 
-		it("ranks obstacles and honors the cap", function()
-			-- A at (0,2) r=2, margin 2: expanded ring 4 covers
-			-- the start-goal segment (surface distance 0); with
-			-- cap 1 only A is searched and the shorter lower
-			-- detour wins at 40.20358
-			local r = pathfind.route({x=-20, y=0, z=0},
-						 {x=20, y=0, z=0},
-						 {ob(0, 2, 2)},
-						 {margin = 2, cap = 1})
-			assert.is_true(r ~= nil)
-			assert.is_true(math.abs(routelen(r) - 40.20358) <
-				2*TOL)
-			assert.is_true(clearance(r, {ob(0, 2, 2)}, 2) >
-				-1e-6)
-		end)
+		it("sums in-threat chord meters as the route risk",
+		function()
+			-- the risk helper takes the same input contract as
+			-- route() - true-radius obstacles plus the agent's
+			-- buffer - so a spliced polyline prices without
+			-- rebuilding anything: a leg through a ring pays its
+			-- chord, a wider buffer a wider chord, a clear leg
+			-- nothing
+			local obs = { ob(0, 0, 5), }
+			local pts = { { x = -10, y = 0, },
+				     { x = 10, y = 0, }, }
+			assert.is_true(math.abs(pathfind.penalty(pts, obs,
+				0) - 10) < TOL)
+			assert.is_true(math.abs(pathfind.penalty(pts, obs,
+				3) - 16) < TOL)
+			local clear = { { x = -10, y = 30, },
+					{ x = 10, y = 30, }, }
+			assert.is_true(pathfind.penalty(clear, obs, 0) <
+				TOL)
 
-		it("force-includes a capped-out clipping threat", function()
-			-- B at (0,-4) r=1 (expanded 2) sits just under the
-			-- lower detour's corner X = (0,-2.02); with cap 1 it
-			-- is excluded from the search, the found route clips
-			-- it, and the verified-output escalation must
-			-- include it and rerun. The returned route clears
-			-- both rings and is no longer the clipped detour.
-			local obs = { ob(0, 2, 2), ob(0, -4, 1), }
-			local r = pathfind.route({x=-20, y=0, z=0},
-						 {x=20, y=0, z=0}, obs,
-						 {margin = 2, cap = 1})
-			assert.is_true(r ~= nil)
-			assert.is_true(routelen(r) > 40.5)
-			assert.is_true(routelen(r) < 60)
-			assert.is_true(clearance(r, obs, 2) > -1e-3)
+			-- route() reports exactly the penalty of its own
+			-- polyline, so A* cost - distance is THREAT_COST
+			-- times the reported risk
+			local r, risk = pathfind.route({x=-30, y=0, z=0},
+						 {x=10, y=0, z=0},
+						 { ob(0, 0, 15) },
+						 {margin = 0})
+			local pts2 = {}
+			for _, v in ipairs(r) do
+				pts2[#pts2 + 1] = v.pos
+			end
+			assert.is_true(math.abs(pathfind.penalty(pts2,
+					{ ob(0, 0, 15) }, 0) - risk) < TOL)
 		end)
 
 		it("stays finite on near-parallel tangents", function()
@@ -377,40 +400,48 @@ describe("pathfind", function()
 
 	describe("SearchGraph", function()
 		it("caches nodes across neighbors calls", function()
+			local circles = {
+				{ c = vector.Vec2.new(0, 0), r = 2, }, }
 			local g = pathfind.SearchGraph(
 				vector.Vec2.new(-10, 0),
-				vector.Vec2.new(10, 0),
-				{ { c = vector.Vec2.new(0, 0), r = 2, }, })
+				vector.Vec2.new(10, 0), circles, circles)
 			local n1 = g:neighbors(g.startnode)
 			local n2 = g:neighbors(g.startnode)
 			assert.is_true(samekeys(n1, n2))
 
-			-- start is inside no ring and the direct line clips
-			-- the circle: the goal-facing anchors are not
-			-- reachable from the start (their approach segments
-			-- clip the circle), so exactly the two start-facing
-			-- point-tangent anchors, no goal edge
-			local count = 0
+			-- nothing blocks, so the direct goal edge is always
+			-- emitted alongside all four point-tangent anchors
+			-- of the ring: two facing the start, two the goal
+			local count, goaled = 0, false
 			for node in pairs(n1) do
-				count = count + 1
-				assert.are.same("tangent", node.kind)
-				local m1 = g:neighbors(node)
-				local m2 = g:neighbors(node)
-				assert.is_true(samekeys(m1, m2))
+				if node.kind == "goal" then
+					goaled = true
+				else
+					count = count + 1
+					assert.are.same("tangent", node.kind)
+					local m1 = g:neighbors(node)
+					local m2 = g:neighbors(node)
+					assert.is_true(samekeys(m1, m2))
+				end
 			end
-			assert.are.same(2, count)
+			assert.is_true(goaled)
+			assert.are.same(4, count)
 		end)
 
 		it("wires corners to their exit node", function()
+			local circles = {
+				{ c = vector.Vec2.new(0, 0), r = 2, }, }
 			local g = pathfind.SearchGraph(
 				vector.Vec2.new(-10, 0),
-				vector.Vec2.new(10, 0),
-				{ { c = vector.Vec2.new(0, 0), r = 2, }, })
+				vector.Vec2.new(10, 0), circles, circles)
 			local found
 			for node in pairs(g:neighbors(g.startnode)) do
-				for n2 in pairs(g:neighbors(node)) do
-					if n2.kind == "corner" then
-						found = n2
+				-- the goal node has no neighbors of its own
+				if node.kind ~= "goal" then
+					for n2 in pairs(g:neighbors(node)) do
+						if n2.kind == "corner" then
+							found = n2
+						end
 					end
 				end
 			end

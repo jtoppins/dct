@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: LGPL-3.0
 
 --- ThreatFact - a fact describing a threat the agent must route
--- around. Threats are the obstacles of the route geometry's
--- computations: position and radius are the geometry inputs, owner
+-- around. Threats are the obstacles of the FlightPath sensor's route
+-- computation: position and radius are the geometry inputs, owner
 -- records the coalition for consumers that must tell friend from
 -- foe. The class derives from CharacterFact for the shared
 -- construction and memory-name knowledge - both are effectively
@@ -11,7 +11,7 @@
 -- the fact type. The `getKey` override prefixes the threat
 -- namespace so the same object can also exist as a destination fact
 -- later - a SAM site is both an obstacle and a potential target, and
--- the destination prune radius exists exactly for that overlap.
+-- the route prices the overlap instead of pruning it away.
 local class = require("dcsext.class")
 local check = require("dcsext.check")
 local Fact = require("dct.interfaces.Fact")

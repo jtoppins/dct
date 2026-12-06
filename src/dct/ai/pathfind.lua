@@ -7,23 +7,37 @@
 -- The hugging arcs of the article are never emitted: consecutive
 -- tangent points on a circle are joined by squared corners, the
 -- intersection of their tangent lines, so the search cost is exactly
--- the polyline an AI flight will be commanded to fly and clearance
--- to the true (unexpanded) obstacle only improves. Overlapping threat
--- rings are the normal case: bitangent construction is domain
--- guarded, line-of-sight tests clamp the perpendicular foot into the
--- segment, and cusp paths are culled with direction-annotated nodes.
+-- the polyline an AI flight will be commanded to fly. Overlapping
+-- threat rings are the normal case: bitangent construction is domain
+-- guarded and cusp paths are culled with direction-annotated nodes.
+--
+-- Every threat ring is difficult terrain, never a blocker: crossing
+-- one is priced (THREAT_COST per meter of in-ring chord) instead of
+-- forbidden, so a route always exists - a start or destination
+-- inside a ring is reachable, just priced for its exposure. There is
+-- no line-of-sight blocking left to police (nothing blocks), which
+-- is also why the verified-output escalation and the nearest-N cap
+-- are gone: the direct start-goal edge alone guarantees a route, and
+-- the threat count is bounded by what the caller composes onto the
+-- agent rather than by the geometry.
+--
+-- Threats whose buffered rings touch are clustered into one
+-- enclosing circle, and the two circle sets do different jobs:
+-- cluster circles generate the graph's anchors (one detour around a
+-- blob instead of weaving between its members, the smallest graph),
+-- while member circles price every edge - a synthetic cluster
+-- circle never invents risk over ground it swallowed, so an
+-- uncovered gap is crossed on a straight line for free. The buffer
+-- is the caller's per-agent clearance (the agent's own circle),
+-- applied to true-radius obstacles here, so the input obstacle set
+-- stays agent-independent.
+--
 -- The search engine is the repo's generic A*,
 -- `dcsext.algorithms.search_astar`, driven over lazily generated
 -- edges; the start and goal points participate as degenerate
 -- zero-radius circles, which also yields each circle's point-tangent
--- corner anchors. Rings containing the search start relax to
--- expensive terrain: the crossing is priced (a named constant per
--- meter of in-ring chord) instead of blocked, so a start inside a
--- threat ring paths out through it, verified against every ring it
--- is not already inside - while rings containing the goal stay
--- hard and a fully enclosed destination still yields nil. The
--- module is pure geometry - no DCS globals and no atmosphere
--- calls; ground speeds are a consumer concern.
+-- corner anchors. The module is pure geometry - no DCS globals and
+-- no atmosphere calls; ground speeds are a consumer concern.
 -- @module dct.ai.pathfind
 
 local class  = require("dcsext.class")
@@ -31,15 +45,10 @@ local vector = require("dcsext.vector")
 local graph  = require("dcsext.containers.graph")
 local astar  = require("dcsext.algorithms.search_astar")
 
---- Default nearest-N obstacle cap, sized to bound the O(N^2)
--- bitangent generation under degenerate threat spam; with realistic
--- campaign threat counts this never binds (the verified-output
--- escalation covers sizing errors).
-local DEFAULT_CAP = 20
-
---- Default safety margin in meters (1.5 NM). Consumers pass their
--- own; generous margins also absorb the DCS AI's corner-cutting
--- toward the rounded obstacle.
+--- Default safety margin in meters (1.5 NM) - the caller's default
+-- agent buffer, the radius of the agent's own circle. Consumers
+-- pass their own per-agent value; generous buffers also absorb the
+-- DCS AI's corner-cutting toward the rounded obstacle.
 local DEFAULT_MARGIN = 2778
 
 --- Minimum segment length and minimum corner sub-segment length in
@@ -52,23 +61,16 @@ local LEN_EPS = 1e-6
 -- dividing by ~0.
 local PARALLEL_EPS = 1e-6
 
---- Tolerance in meters for the tangent-distance comparisons: an edge
--- that is tangent to a circle by construction sits at exactly the
--- radius there and floating point must not flip it to a clip, while
--- an edge that dips into the circle is blocked well below the
--- tolerance.
-local TANGENT_EPS = 1e-6
-
---- Price per meter flown inside a relaxed ring, in route-cost
---- meters. Rings containing the search start relax from hard
---- blockers to expensive terrain, so the cheapest way out toward
---- the goal wins: each in-threat meter prices as this many meters
---- of clear route - enough to prefer shorter exposure among
---- comparable routes, not enough to abandon the direct vector out.
-local RELAXED_COST = 5
+--- Price per meter flown inside a threat ring, in route-cost
+--- meters. Every ring is difficult terrain, so this is the whole
+--- risk trade: each in-threat meter prices as this many meters of
+--- clear route - enough to prefer shorter exposure among
+--- comparable routes, not enough to abandon the direct vector
+--- through a small ring.
+local THREAT_COST = 5
 
 -- The visibility-graph class is defined below the module-local
--- helpers that drive it; forward-declared for `run_included`.
+-- helpers that drive it; forward-declared for `route`.
 local SearchGraph
 
 --- Rotation-state sign of a cross product: 1 counter-clockwise,
@@ -110,20 +112,9 @@ local function segdist(a, b, c)
 	return vector.distance(a + ab*u, c)
 end
 
---- Would the segment from `a` to `b` clip the circle at `c` with
--- radius `r`? Tangency (distance exactly `r`) is not a clip.
--- @param a segment start, table with x and y
--- @param b segment end, same form as `a`
--- @param c circle center, same form as `a`
--- @param r circle radius
--- @return boolean true when the segment clips the circle
-local function segblocked(a, b, c, r)
-	return segdist(a, b, c) < r
-end
-
 --- Length of the intersection of the segment `a`-`b` with the
 --- circle at `c` with radius `r`: the in-threat chord the
---- relaxed-ring pricing charges. Zero when the segment stays
+--- threat pricing charges. Zero when the segment stays
 --- clear of the circle; the interval is clamped into the segment
 --- so an endpoint inside the circle pays only its portion.
 -- @param a segment start, Vec2
@@ -160,11 +151,11 @@ local function chord(a, b, c, r)
 	return (t2 - t1)*math.sqrt(len2)
 end
 
---- Edge cost over the graph's circles: the segment's Euclidean
---- length plus the relaxed-ring price of the distance flown inside
---- rings the search start already sits in - the egress semantics.
---- Blocking circles never contribute here: an edge clipping one is
---- not emitted at all.
+--- Edge cost over the graph's member circles: the segment's
+--- Euclidean length plus the threat price of the distance flown
+--- inside real (buffered) threat rings. Cluster circles contribute
+--- nothing here - they only place anchors - so the price always
+--- reflects the threats the route actually crosses.
 -- @param g the search graph
 -- @param a segment start, Vec2
 -- @param b segment end, Vec2
@@ -172,10 +163,8 @@ end
 local function legcost(g, a, b)
 	local extra = 0
 
-	for _, c in ipairs(g.circles) do
-		if c.relaxed then
-			extra = extra + RELAXED_COST*chord(a, b, c.c, c.r)
-		end
+	for _, c in ipairs(g.members) do
+		extra = extra + THREAT_COST*chord(a, b, c.c, c.r)
 	end
 	return vector.distance(a, b) + extra
 end
@@ -304,164 +293,240 @@ local function corner_point(tp, t2)
 	return x, x - tp.pos
 end
 
---- Is the corner edge from `node` through corner point `x` to `t2`
--- flyable? Rejects the degenerate corner (X on the node's tangent
--- point), the cusped turn at the node's tangent point, and either
--- sub-segment clipping another circle.
--- @param g the search graph
+--- Is the corner edge leaving `node` toward `x` well formed?
+-- Rejects the degenerate corner (X on the node's tangent point) and
+-- the cusped turn at the node's tangent point. Nothing about other
+-- rings: a corner dipping into one is legal terrain and its
+-- sub-segments pay the threat price like any edge.
 -- @param node the directed tangent node the corner leaves from
--- @param x the corner point
--- @param seg the vector from the node's tangent point to `x`
--- @param t2 the other tangent-point record
+-- @param seg the vector from the node's tangent point to X
 -- @return boolean
-local function corner_ok(g, node, x, seg, t2)
+local function corner_ok(node, seg)
 	local tp = node.tp
 
 	if vector.dot(seg, seg) <= LEN_EPS*LEN_EPS or
-	   rot(tp.rhat ^ seg) ~= node.sigma or
-	   not g:_los(tp.pos, x, tp.circ) or
-	   not g:_los(x, t2.pos, tp.circ) then
+	   rot(tp.rhat ^ seg) ~= node.sigma then
 		return false
 	end
 	return true
 end
 
---- Expand every obstacle by the safety margin (Minkowski addition: a
--- point route among expanded circles is flown by a vehicle of the
--- margin radius with clearance to spare) and rank the circles by
--- expanded surface distance to the start-goal segment, nearest
--- first. Rings the start already sits inside are marked relaxed:
--- they price as expensive terrain instead of blocking, so the
--- search can always leave (the egress semantics). A ring the start
--- is exactly tangent to is not relaxed - the point-tangent anchors
--- already land there.
--- @param startv start position, Vec2
--- @param goalv destination, Vec2
+--- Expand every obstacle by the agent's buffer (Minkowski
+-- addition: a point route among expanded circles is flown by a
+-- vehicle of the buffer radius with clearance to spare). The input
+-- is true-radius threats, so the only caller-dependent term is
+-- `margin` - the member set itself is agent-independent and could
+-- be built once and shared (see the module doc).
 -- @param obstacles array of `{ position, radius }` threats
--- @param margin safety distance added to every radius, in meters
--- @treturn array of `{ c = Vec2, r = number, relaxed = bool }`
---   expanded circles
--- @treturn array of `{ idx, d }` ranked records
-local function expand_rank(startv, goalv, obstacles, margin)
-	local circles = {}
-	local ranked  = {}
+-- @param margin the agent's buffer in meters
+-- @treturn array of `{ c = Vec2, r = number }` buffered members
+local function expand(obstacles, margin)
+	local members = {}
 
 	for i, ob in ipairs(obstacles or {}) do
-		local c = vector.Vec2(ob.position)
-		local r = ob.radius + margin
-		circles[i] = { c = c, r = r, }
-		if vector.distance(startv, c) < r then
-			circles[i].relaxed = true
-		end
-		ranked[i] = {
-			idx = i,
-			d = math.max(0, segdist(startv, goalv, c) - r),
+		members[i] = {
+			c = vector.Vec2(ob.position),
+			r = ob.radius + margin,
 		}
 	end
-	table.sort(ranked, function(a, b) return a.d < b.d end)
-	return circles, ranked
+	return members
 end
 
---- Run the A* search over the currently included circles.
--- @param startv start position, Vec2
--- @param goalv destination, Vec2
--- @param circles the full expanded circle array
--- @param included set of included circle indices
--- @treturn array [optional] of route vertices, nil when no route
---   exists
-local function run_included(startv, goalv, circles, included)
-	local subset = {}
-
-	for idx = 1, #circles do
-		if included[idx] then
-			subset[#subset + 1] = circles[idx]
-		end
+--- Connected components of the "rings touch" relation over the
+-- buffered members: single linkage, so a chain of threats merges
+-- transitively. Union-find with path halving; the returned order is
+-- the first-member order of each component, which keeps the cluster
+-- array - and the route it yields - deterministic.
+-- @tparam array members buffered `{ c = Vec2, r = number }` circles
+-- @treturn table root -> array of member circles
+-- @treturn array component roots in first-member order
+local function components(members)
+	local n = #members
+	local comp = {}
+	for i = 1, n do
+		comp[i] = i
 	end
-	return SearchGraph(startv, goalv, subset):run()
-end
-
---- Verify a polyline against every circle not in the included set
--- (the ones the search saw are respected by construction). Any
--- clipped circle is force-included so the caller reruns the search;
--- the escalation is monotone and terminates at the uncapped worst
--- case.
--- @param pts polyline points, tables with x and y
--- @param circles the full expanded circle array
--- @param included set of included circle indices, updated in place
--- @treturn boolean true when the polyline clears every excluded
---   circle
-local function verify(pts, circles, included)
-	local clean = true
-
-	for i = 1, #pts - 1 do
-		local a, b = pts[i], pts[i + 1]
-		for idx = 1, #circles do
-			if not included[idx] and
-			   segblocked(a, b, circles[idx].c, circles[idx].r) then
-				included[idx] = true
-				clean = false
+	local function find(i)
+		while comp[i] ~= i do
+			comp[i] = comp[comp[i]]
+			i = comp[i]
+		end
+		return i
+	end
+	for i = 1, n do
+		for j = i + 1, n do
+			local a, b = members[i], members[j]
+			if vector.distance(a.c, b.c) <= a.r + b.r + LEN_EPS then
+				local ra, rb = find(i), find(j)
+				if ra ~= rb then
+					comp[ra] = rb
+				end
 			end
 		end
 	end
-	return clean
+
+	local groups = {}
+	local order  = {}
+	for i = 1, n do
+		local root = find(i)
+		local g = groups[root]
+		if g == nil then
+			g = {}
+			groups[root] = g
+			order[#order + 1] = root
+		end
+		g[#g + 1] = members[i]
+	end
+	return groups, order
+end
+
+--- The enclosing circle of one component: centered on the two
+-- farthest member centers (exact for a lone threat or a pair) with
+-- the radius grown to enclose every member, so every anchor the
+-- graph derives from it sits outside the group's real rings.
+-- @tparam array g the component's member circles
+-- @treturn table `{ c = Vec2, r = number }`
+local function enclosing(g)
+	local pa, pb = g[1].c, g[1].c
+	local bestd = 0
+	for i = 1, #g do
+		for j = i + 1, #g do
+			local d = vector.distance(g[i].c, g[j].c)
+			if d > bestd then
+				bestd = d
+				pa, pb = g[i].c, g[j].c
+			end
+		end
+	end
+
+	local c = (pa + pb) * 0.5
+	local r = 0
+	for i = 1, #g do
+		r = math.max(r, vector.distance(c, g[i].c) + g[i].r)
+	end
+	return { c = c, r = r, }
+end
+
+--- Single-linkage cluster the buffered members whose rings touch
+-- or overlap, and replace each group with one enclosing circle:
+-- the group's anchors then sit on the blob's outline, so the
+-- search detours around the group instead of weaving between its
+-- members - while pricing stays on the members, because the
+-- enclosing circle is never priced (it may swallow ground no
+-- threat covers, e.g. the elbow of an L-shaped group). A lone
+-- threat is its own cluster unchanged.
+--
+-- A group whose envelope contains the search start or the
+-- destination contributes its members as anchor circles instead:
+-- a point inside a circle has no tangents, so an envelope swallowing
+-- a terminal would carry no anchors at all and degrade the search to
+-- the straight line, priced through everything. The members stay
+-- outside the terminal in the case that matters (the terminal sits
+-- in the swallowed gap), which restores their start/goal-facing
+-- anchors - and pricing was on them all along.
+-- @tparam array members buffered `{ c = Vec2, r = number }` circles
+-- @param startv search start, Vec2
+-- @param goalv destination, Vec2
+-- @treturn array of `{ c = Vec2, r = number }` anchor circles
+local function cluster(members, startv, goalv)
+	if #members == 0 then
+		return {}
+	end
+
+	local groups, order = components(members)
+	local out = {}
+	for _, root in ipairs(order) do
+		local g = groups[root]
+		local c = enclosing(g)
+		local a = vector.distance(c.c, startv) < c.r
+		local b = vector.distance(c.c, goalv) < c.r
+		if a or b then
+			for i = 1, #g do
+				out[#out + 1] = g[i]
+			end
+		else
+			out[#out + 1] = c
+		end
+	end
+	return out
+end
+
+--- Sum of the in-threat chord meters a polyline flies: the route's
+-- risk, in meters of buffered-ring penetration. A* cost minus the
+-- polyline's length is exactly THREAT_COST times this, since every
+-- edge price is its length plus the same chord term. Takes the
+-- true-radius obstacles and the agent's buffer - the same input
+-- contract as `route` - so a caller that splices routes (the
+-- sensor's rejoin) prices a stored polyline without rebuilding the
+-- member set by hand. Points are normalized with the Vec2
+-- constructor at this boundary, so plain `{ x, y }` tables and
+-- Vec3 route points (altitude in y, horizontal in z) are accepted
+-- alongside Vec2 objects.
+-- @tparam array pts polyline points, Vec2 or Vec3-like
+-- @param obstacles true-radius `{ position, radius }` threats
+-- @param margin [optional] the agent's buffer in meters; defaults
+--   to the module default, matching `route`
+-- @return number penetration in meters
+local function penalty(pts, obstacles, margin)
+	local members = expand(obstacles, margin or DEFAULT_MARGIN)
+	local total = 0
+
+	for i = 1, #pts - 1 do
+		local a = vector.Vec2(pts[i])
+		local b = vector.Vec2(pts[i + 1])
+		for _, m in ipairs(members) do
+			total = total + chord(a, b, m.c, m.r)
+		end
+	end
+	return total
 end
 
 --- Compute an avoidance route from `start` to `goal`.
--- Threats are expanded by the safety margin, ranked by expanded
--- surface distance to the start-goal segment, and only the nearest
--- `cap` take part in the search; the found polyline is then verified
--- against every threat that was left out and any clipped threat is
--- force-included for a rerun. Rings containing the start relax to
--- expensive terrain - no caller flag, the start is the trigger - so
--- a start inside a threat ring paths out through it, priced per
--- in-ring meter, while every other ring keeps blocking. "No path"
--- remains a valid outcome: a fully enclosed destination yields nil,
--- not an error.
+-- Threats enter at true radius and are buffered by the caller's
+-- agent buffer (`opts.margin`); the buffered rings are clustered
+-- into enclosing circles for the graph's anchors and priced as
+-- members. Nothing blocks: the direct start-goal edge is
+-- unconditional, so a route always exists - an enclosed
+-- destination or a start inside a ring is reachable, priced for
+-- its exposure rather than refused.
 -- @param start start position, any table with x and y or x and z
 -- @param goal destination, same forms as `start`
 -- @param obstacles array of threats, each `{ position, radius }`
 --   with a position table carrying x and z (or x and y) and a radius
 --   in meters
--- @param opts [optional] `{ margin, cap }` overrides; `margin` is
---   the safety distance added to every obstacle radius (meters),
---   `cap` the nearest-N obstacle bound
+-- @param opts [optional] `{ margin }` override; `margin` is the
+--   agent's buffer, the clearance circle added to every obstacle
+--   radius (meters)
 -- @treturn array [optional] of vertices
 --   `{ pos = Vec2, kind = kind }` from the start to the destination,
---   kinds "origin", "tangent", "corner" and "goal"; nil when no
---   route exists
+--   kinds "origin", "tangent", "corner" and "goal"; nil only if the
+--   search itself fails, which the connected-by-construction graph
+--   does not do
+-- @return number the route's risk: meters flown inside buffered
+--   threat rings (0 on the degenerate start ~= goal route)
 local function route(start, goal, obstacles, opts)
 	opts = opts or {}
 	local margin = opts.margin or DEFAULT_MARGIN
-	local cap    = opts.cap or DEFAULT_CAP
 	local startv = vector.Vec2(start)
 	local goalv  = vector.Vec2(goal)
 
 	if vector.distance(startv, goalv) < LEN_EPS then
 		return { { pos = startv, kind = "origin", },
-			 { pos = goalv,  kind = "goal", }, }
+			 { pos = goalv,  kind = "goal", }, }, 0
 	end
 
-	local circles, ranked = expand_rank(startv, goalv, obstacles, margin)
-	local included = {}
-	for k = 1, math.min(cap, #ranked) do
-		included[ranked[k].idx] = true
+	local members = expand(obstacles, margin)
+	local anchors = cluster(members, startv, goalv)
+	local verts = SearchGraph(startv, goalv, anchors, members):run()
+	if verts == nil then
+		return nil
 	end
 
-	while true do
-		local verts = run_included(startv, goalv, circles, included)
-		if verts == nil then
-			return nil
-		end
-
-		-- the vertex list already leads with the origin node
-		local pts = {}
-		for _, v in ipairs(verts) do
-			pts[#pts + 1] = v.pos
-		end
-		if verify(pts, circles, included) then
-			return verts
-		end
+	local pts = {}
+	for _, v in ipairs(verts) do
+		pts[#pts + 1] = v.pos
 	end
+	return verts, penalty(pts, obstacles, margin)
 end
 
 --- Per-search visibility-graph adapter driving
@@ -469,22 +534,29 @@ end
 --- identity is the A* bookkeeping key): `start`, `goal`, directed
 --- tangent points (`tangent`), and squared corner points (`corner`).
 --- Edges are `graph.Edge` instances whose cost is the polyline
---- length plus the relaxed-ring price of the distance flown inside
---- rings the start sits in, so the A* metric is exactly the route
---- the AI will be commanded to fly, in-threat meters included. Edge
+--- length plus the threat price of the distance flown inside the
+--- member circles, so the A* metric is exactly the route the AI
+--- will be commanded to fly, in-threat meters included. Two circle
+--- sets ride along: `circles` (the clusters) generate anchors,
+--- `members` (the real buffered threats) price edges. Edge
 --- generation is lazy inside `neighbors()`, with tangent-point and
---- corner caches keeping node identity stable across calls.
+--- corner caches keeping node identity stable across calls, and no
+--- edge is ever withheld for blocking - the graph is connected by
+--- construction.
 SearchGraph = class("SearchGraph")
 
 --- Constructor.
 -- @param start start position, Vec2
 -- @param goal destination, Vec2
--- @param circles obstacle array, `{ c = Vec2, r = number }` with
---   radii already expanded by the safety margin
-function SearchGraph:__init(start, goal, circles)
+-- @param circles cluster circle array, `{ c = Vec2, r = number }`;
+--   anchors are generated from these only
+-- @param members buffered member array, `{ c = Vec2, r = number }`;
+--   edge prices are computed against these only
+function SearchGraph:__init(start, goal, circles, members)
 	self.start    = start
 	self.goal     = goal
 	self.circles  = circles
+	self.members  = members
 	self._btid    = 0
 	self._pairs   = {}  -- [i][j] -> bitangent records of circles i, j
 	self._points  = {}  -- [i] -> tangent-point records of circle i
@@ -580,12 +652,12 @@ function SearchGraph:_linepoints(i, ci, list)
 	end
 end
 
---- Get or build the tangent-point records of one circle: every
---- tangent point it shares with any other included circle, plus its
---- start- and goal-facing point-tangent anchors. Relaxed circles
---- carry none - the route crosses a ring the start sits inside
---- wherever the pricing prefers, and dogleg anchors on it would only
---- distort that - and blocking circles share no anchors with them.
+--- Get or build the tangent-point records of one cluster circle:
+-- every tangent point it shares with any other cluster circle,
+-- plus its start- and goal-facing point-tangent anchors. Every
+-- cluster carries anchors - there is no blocking ring to shy away
+-- from, so the anchors are the only thing that decides where the
+-- route may turn.
 -- @param i circle index
 -- @treturn array of tangent-point records
 function SearchGraph:_circlepoints(i)
@@ -596,30 +668,28 @@ function SearchGraph:_circlepoints(i)
 
 	local ci = self.circles[i]
 	list = {}
-	if not ci.relaxed then
-		for j, cj in ipairs(self.circles) do
-			if j ~= i and not cj.relaxed then
-				local lo, hi = i, j
-				if lo > hi then
-					lo, hi = hi, lo
-				end
-				for _, rec in ipairs(self:_pair(lo, hi)) do
-					if i == lo then
-						-- pa is on the lower-indexed
-						-- circle
-						list[#list + 1] =
-							tpoint(rec, "pa", self.circles)
-					else
-						-- pb is on the higher-indexed
-						-- circle
-						list[#list + 1] =
-							tpoint(rec, "pb", self.circles)
-					end
+	for j in ipairs(self.circles) do
+		if j ~= i then
+			local lo, hi = i, j
+			if lo > hi then
+				lo, hi = hi, lo
+			end
+			for _, rec in ipairs(self:_pair(lo, hi)) do
+				if i == lo then
+					-- pa is on the lower-indexed
+					-- circle
+					list[#list + 1] =
+						tpoint(rec, "pa", self.circles)
+				else
+					-- pb is on the higher-indexed
+					-- circle
+					list[#list + 1] =
+						tpoint(rec, "pb", self.circles)
 				end
 			end
 		end
-		self:_linepoints(i, ci, list)
 	end
+	self:_linepoints(i, ci, list)
 	self._points[i] = list
 	return list
 end
@@ -645,72 +715,23 @@ function SearchGraph:_tnode(tp, sigma)
 	return n
 end
 
---- Line of sight between two points against the included circles,
---- skipping the given circle indices and every relaxed circle: a
---- circle an edge is tangent to is excluded from its own edge's
---- check (the clamped distance sits exactly at the radius there),
---- and a relaxed ring is passable by construction (its crossing is
---- priced, not blocked).
--- @param a start point, table with x and y
--- @param b end point, same form as `a`
--- @param ex1 [optional] circle index to skip
--- @param ex2 [optional] second circle index to skip
--- @treturn boolean true when no included circle blocks the segment
-function SearchGraph:_los(a, b, ex1, ex2)
-	for i, c in ipairs(self.circles) do
-		if i ~= ex1 and i ~= ex2 and not c.relaxed and
-		   segblocked(a, b, c.c, c.r) then
-			return false
-		end
-	end
-	return true
-end
-
---- Line of sight for an edge with one endpoint tangent to circle
---- `circ` (a start or goal leg touching one of its tangent points):
---- every other circle is checked strictly, while `circ` itself is
---- checked with a tolerance - the edge may be exactly tangent to it
---- by construction but must not dip inside. Relaxed circles never
---- block (priced, not blocking); `circ` itself is never relaxed, as
---- relaxed circles carry no tangent anchors.
--- @param a start point, table with x and y
--- @param b end point, same form as `a`
--- @param circ index of the circle the endpoint is tangent to
--- @treturn boolean true when the segment is flyable
-function SearchGraph:_los_from(a, b, circ)
-	for i, c in ipairs(self.circles) do
-		if not c.relaxed then
-			if i == circ then
-				if segdist(a, b, c.c) < c.r - TANGENT_EPS then
-					return false
-				end
-			elseif segblocked(a, b, c.c, c.r) then
-				return false
-			end
-		end
-	end
-	return true
-end
-
---- Neighbors of the start node: the destination when line of sight
--- is clear (the no-obstacle fast path, tried first by the A* ordering),
--- plus every reachable tangent point, landing on the directed node
--- matching the rotation state of the arrival.
+--- Neighbors of the start node: the destination unconditionally (the
+-- direct edge is what makes the graph connected by construction),
+-- plus every tangent point, landing on the directed node matching
+-- the rotation state of the arrival. No edge is withheld for
+-- blocking - a leg that crosses a ring is emitted and priced.
 -- @param node the start node
 -- @treturn table neighbors keyed by node, values are `graph.Edge`
 function SearchGraph:_neighbors_start(node)
 	local out = {}
 
-	if self:_los(node.pos, self.goal) then
-		out[self.goalnode] =
-			graph.Edge(legcost(self, node.pos, self.goal))
-	end
+	out[self.goalnode] =
+		graph.Edge(legcost(self, node.pos, self.goal))
 	for i in ipairs(self.circles) do
 		for _, tp in ipairs(self:_circlepoints(i)) do
 			local d = tp.pos - node.pos
 			local d2 = vector.dot(d, d)
-			if d2 > LEN_EPS*LEN_EPS and
-			   self:_los_from(node.pos, tp.pos, i) then
+			if d2 > LEN_EPS*LEN_EPS then
 				local sigma = rot(tp.rhat ^ d)
 				out[self:_tnode(tp, sigma)] =
 					graph.Edge(legcost(self, node.pos,
@@ -722,21 +743,21 @@ function SearchGraph:_neighbors_start(node)
 end
 
 --- Emit the squared-corner edge from one directed tangent node to
--- one other tangent point of the same circle into `out`, when valid:
--- the two tangent lines are extended to their intersection X and the
--- corner edge `T -> X -> T2` is emitted when the corner point is
--- well-formed, the turn at `T` matches the node's rotation state
--- (cusp culling), and both corner sub-segments have line of sight
--- against every other circle - this also catches X landing inside
--- another ring. The arrival rotation state at T2 is recorded on the
--- corner's exit node, culling cusped continuations there.
+-- one other tangent point of the same circle into `out`, when well
+-- formed: the two tangent lines are extended to their intersection
+-- X and the corner edge `T -> X -> T2` is emitted when X is
+-- non-degenerate and the turn at `T` matches the node's rotation
+-- state (cusp culling). X landing inside another ring is legal
+-- terrain - both sub-segments pay the threat price like any edge.
+-- The arrival rotation state at T2 is recorded on the corner's exit
+-- node, culling cusped continuations there.
 -- @param node the directed tangent node the corner leaves from
 -- @param t2 the other tangent-point record on the same circle
 -- @param out neighbor table to emit into
 function SearchGraph:_corner(node, t2, out)
 	local tp = node.tp
 	local x, seg = corner_point(tp, t2)
-	if x == nil or not corner_ok(self, node, x, seg, t2) then
+	if x == nil or not corner_ok(node, seg) then
 		return
 	end
 
@@ -775,7 +796,8 @@ end
 -- segment (only from the rotation state that departs smoothly along
 -- its tangent line; the far end arrives in the opposite state),
 -- squared corners around the node's circle, and the destination when
--- line of sight and the rotation state permit the turn.
+-- the rotation state permits the turn. Line of sight never gates an
+-- edge - only turn smoothness does.
 -- @param node the directed tangent node
 -- @treturn table neighbors keyed by node, values are `graph.Edge`
 function SearchGraph:_neighbors_tangent(node)
@@ -786,18 +808,15 @@ function SearchGraph:_neighbors_tangent(node)
 		local q = tpoint(tp.rec,
 				 (tp.pt == "pa") and "pb" or "pa",
 				 self.circles)
-		if self:_los(tp.pos, q.pos, tp.circ, q.circ) then
-			out[self:_tnode(q, -q.rho)] =
-				graph.Edge(legcost(self, tp.pos, q.pos))
-		end
+		out[self:_tnode(q, -q.rho)] =
+			graph.Edge(legcost(self, tp.pos, q.pos))
 	end
 
 	self:_corners(node, out)
 
 	local togoal = self.goal - tp.pos
 	local sigmadep = rot(tp.rhat ^ togoal)
-	if sigmadep == node.sigma and
-	   self:_los_from(tp.pos, self.goal, tp.circ) then
+	if sigmadep == node.sigma then
 		out[self.goalnode] =
 			graph.Edge(legcost(self, tp.pos, self.goal))
 	end
@@ -823,7 +842,7 @@ end
 
 --- Admissible A* heuristic: straight-line distance to the
 --- destination; every edge cost is at least the Euclidean segment
---- length (the relaxed-ring price only adds), so the estimate never
+--- length (the threat price only adds), so the estimate never
 --- overestimates.
 -- @treturn function heuristic over nodes
 function SearchGraph:heuristic()
@@ -871,6 +890,11 @@ _t.bitangents = bitangents
 --- Clamped point-to-segment distance; see the function definition.
 -- @within dct.ai.pathfind
 _t.segdist = segdist
+
+--- Sum of the in-threat chord meters a polyline flies; see the
+-- function definition.
+-- @within dct.ai.pathfind
+_t.penalty = penalty
 
 --- The per-search visibility-graph adapter; see the class definition.
 -- @within dct.ai.pathfind

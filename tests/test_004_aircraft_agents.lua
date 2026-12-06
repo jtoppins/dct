@@ -380,6 +380,7 @@ describe("dct.ai.utils", function()
 				{ x = 0, y = 0, z = 0, },
 				{ x = 0, y = 0, z = 10000, }))
 		end)
+
 	end)
 
 	describe("refuel_deficit", function()
@@ -3290,12 +3291,17 @@ describe("dct.systems.AgentTracker", function()
 
 		-- burn into the RTB band below 1.4x bingo but above
 		-- the reachability threshold (burn + minimum
-		-- reserve) -> fast-forward -> RTB plan
+		-- reserve) -> fast-forward -> RTB plan. The first
+		-- update past 300 s is the Path sensor's TTL recompute
+		-- (back-pressure stops further sensors that tick), so
+		-- one more tick brings the Planning pass
 		agent:update()
 		u1._fuel = 0.25
 		dcsem.setTime(310)
 		agent:update()
 		dcsem.setTime(320)
+		agent:update()
+		dcsem.setTime(330)
 		agent:update()
 
 		local plan = agent:getPlan()
@@ -3385,7 +3391,10 @@ describe("dct.systems.AgentTracker", function()
 		-- composition - the tanker's 1700 kg giveable covers
 		-- the receiver's 1050 kg deficit, giving one character
 		-- fact keyed by the fact's memory name and one A2ARefuel
-		-- goal - and the one after it runs Planning's scoring pass
+		-- goal - the one after it is FlightPath's first pass
+		-- (a recompute for the fresh goal), and the third runs
+		-- Planning's scoring pass
+		agent:update()
 		agent:update()
 		agent:update()
 

@@ -117,12 +117,15 @@ end
 
 --- An Agent object is composed of a lot of subcomponents; this
 -- method provides a custom way of constructing the Agent object.
--- It composes the Aircraft and Planning sensors, the aircraft
--- action set (including FlytoTarget), and the Idle/RTB goals;
--- Refuelable agents additionally get the A2ARefuel action and the
--- FindTanker sensor, injected with the tracker's name-to-agent
--- lookup through a closure spec so dct.ai never requires
--- dct.systems.
+-- It composes the Aircraft, Planning, and FlightPath sensors, the
+-- aircraft action set (including FlytoTarget), and the Idle/RTB
+-- goals; the FlightPath sensor is air-only (the registry's
+-- appliesTo backs this and the guard below keeps the composition
+-- quiet for ground and ship agents - they get their own
+-- pathfinding later); Refuelable agents additionally get the
+-- A2ARefuel action and the FindTanker sensor, injected with the
+-- tracker's name-to-agent lookup through a closure spec so
+-- dct.ai never requires dct.systems.
 -- @param grp the DCS group reference
 -- @return an Agent instance, or nil if grp is nil or the Agent's
 --     setup failed (the DCS group is left alive but unmanaged)
@@ -134,6 +137,9 @@ function AgentTracker:buildAgent(grp)
 
 	agent:addSensor("Aircraft")
 	agent:addSensor("Planning")
+	if agent:hasAttribute("Air") then
+		agent:addSensor("FlightPath")
+	end
 	agent:addAction("Idle")
 	agent:addAction("Takeoff")
 	agent:addAction("Land")

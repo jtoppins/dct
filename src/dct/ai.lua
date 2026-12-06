@@ -28,7 +28,7 @@ _t.sensors = require(pkgname..".sensors")
 -- @see dct.ai.utils
 _t.utils = require(pkgname..".utils")
 
---- Threat-avoiding route geometry.
+--- Threat-avoiding route geometry for the FlightPath sensor.
 -- @see dct.ai.pathfind
 _t.pathfind = require(pkgname..".pathfind")
 

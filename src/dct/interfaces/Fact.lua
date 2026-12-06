@@ -21,7 +21,7 @@ local Attribute = require("dct.objects.Attribute")
 -- @field event      reference to event object
 -- @field value      value representing something
 -- @field path       tagged-point route to the node maintained by the
---                   avoidance-route sensor; corners are geometry-only vertices
+--                   FlightPath sensor; corners are geometry-only vertices
 --                   and the destination is an overfly point
 local Fact = class("Fact")
 
