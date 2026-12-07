@@ -99,6 +99,15 @@ local function ptdist(a, b)
 	return math.sqrt(dx*dx + dy*dy)
 end
 
+local function _v2x(v)
+	return (v and v.x) or 0
+end
+
+local function _v2y(v)
+	if v and v.z then return v.z end
+	return (v and v.y) or 0
+end
+
 --- Distance from point `c` to the segment `a`-`b`, with the
 -- perpendicular foot clamped into the segment (the clamped-u form
 -- the article uses once circles may touch or overlap: a circle off
@@ -110,15 +119,19 @@ end
 -- @param c the point, same form as `a`
 -- @return number distance in meters
 local function segdist(a, b, c)
-	a = vector.Vec2(a)
-	b = vector.Vec2(b)
-	c = vector.Vec2(c)
-	local ab = b - a
-	local len2 = vector.dot(ab, ab)
+	local ax = _v2x(a); local ay = _v2y(a)
+	local bx = _v2x(b); local by = _v2y(b)
+	local cx = _v2x(c); local cy = _v2y(c)
+
+	local abx = bx - ax
+	local aby = by - ay
+	local len2 = abx*abx + aby*aby
 	local u = 0
 
 	if len2 > LEN_EPS*LEN_EPS then
-		u = vector.dot(c - a, ab)/len2
+		local cax = cx - ax
+		local cay = cy - ay
+		u = (cax*abx + cay*aby)/len2
 		if u < 0 then
 			u = 0
 		elseif u > 1 then
@@ -126,7 +139,11 @@ local function segdist(a, b, c)
 		end
 	end
 
-	return vector.distance(a + ab*u, c)
+	local px = ax + abx*u
+	local py = ay + aby*u
+	local ddx = px - cx
+	local ddy = py - cy
+	return math.sqrt(ddx*ddx + ddy*ddy)
 end
 
 --- Core of `chord` over an already-differentiated segment: the
@@ -194,11 +211,17 @@ end
 -- @param g the search graph
 -- @param a segment start, Vec2
 -- @param b segment end, Vec2
+-- @param dx [optional] precomputed segment delta x; recomputed
+--   from `a` and `b` when omitted
+-- @param dy [optional] precomputed segment delta y; recomputed
+--   from `a` and `b` when omitted
 -- @return number the edge cost in cost-meters
-local function legcost(g, a, b)
+local function legcost(g, a, b, dx, dy)
 	local extra = 0
-	local dx = b.x - a.x
-	local dy = b.y - a.y
+	if dx == nil then
+		dx = b.x - a.x
+		dy = b.y - a.y
+	end
 	local len2 = dx*dx + dy*dy
 
 	for _, c in ipairs(g.members) do
@@ -810,7 +833,7 @@ function SearchGraph:_neighbors_start(node)
 				local sigma = rot(cross)
 				out[self:_tnode(tp, sigma)] =
 					graph.Edge(legcost(self, node.pos,
-							   tp.pos))
+							   tp.pos, dx, dy))
 			end
 		end
 	end
