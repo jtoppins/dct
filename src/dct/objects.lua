@@ -9,6 +9,7 @@
 -- * `GoalFact` - represents a goal memory fact
 -- * `NodeFact` - represents a location (aka node) memory fact
 -- * `Plan` - represents an action plan
+-- * `ThreatFact` - represents a threat memory fact
 -- * `ValueFact` - represents a value memory fact
 
 local pkgname = "dct.objects"
@@ -31,6 +32,9 @@ _t.NodeFact = require(pkgname..".NodeFact")
 
 --- An ordered queue of Actions working toward a Goal.
 _t.Plan = require(pkgname..".Plan")
+
+--- A fact describing a known threat the agent routes around.
+_t.ThreatFact = require(pkgname..".ThreatFact")
 
 --- A fact carrying an arbitrary value.
 _t.ValueFact = require(pkgname..".ValueFact")

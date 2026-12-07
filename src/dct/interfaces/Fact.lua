@@ -32,6 +32,7 @@ Fact.TYPES = {
 	["VALUE"]       = 3, -- Value
 	["EVENT"]       = 4,
 	["CHARACTER"]   = 5, -- <position>, <obj-type>, <obj-name> (CharacterFact)
+	["THREAT"]      = 6, -- <position>, <radius>, <obj-name> (ThreatFact)
 }
 
 --- Unique fact keys that represent data that should only exist
