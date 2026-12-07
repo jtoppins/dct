@@ -32,6 +32,14 @@
 -- applied to true-radius obstacles here, so the input obstacle set
 -- stays agent-independent.
 --
+-- The terminal-independent geometry of that set - buffered members,
+-- cluster topology, and the lazily built bitangent, tangent-point
+-- and directed-node records - caches in a lattice keyed by the
+-- same threat set and margin (`lattice`), so one threat-set change
+-- rebuilds once and every later search over it shares the records;
+-- only the per-search anchor fallback, the start and goal tangents
+-- and the walk itself are recomputed.
+--
 -- The search engine is the repo's generic A*,
 -- `dcsext.algorithms.search_astar`, driven over lazily generated
 -- edges; the start and goal points participate as degenerate
@@ -305,8 +313,9 @@ local function bitangents(A, ra, B, rb)
 end
 
 --- Get or build the tangent-point record for one end of a bitangent
--- record. Bitangent records are per-graph, so the cache rides on the
--- record. A tangent point carries its departure direction along its
+-- record. Bitangent records live on the lattice, so the cache rides
+-- on the record and every search over it shares the point. A tangent
+-- point carries its departure direction along its
 -- tangent line (toward its partner point) and its rotation
 -- annotation `rho` - the rotation state (1 counter-clockwise, -1
 -- clockwise) a path must hold to depart smoothly along the line, the
@@ -316,7 +325,8 @@ end
 -- point) rather than Vec2s: the hot loops read them as scalars.
 -- @tparam table rec bitangent record `{ pa, pb, ca, cb, id }`
 -- @param which which end, "pa" or "pb"
--- @param circles the graph's circle array, `{ c = Vec2, r = number }`
+-- @param circles the lattice's circle index space, the record's
+--   `ca`/`cb` indexes into it
 -- @treturn table the tangent-point record
 local function tpoint(rec, which, circles)
 	local key = which.."tp"
@@ -411,8 +421,8 @@ end
 -- addition: a point route among expanded circles is flown by a
 -- vehicle of the buffer radius with clearance to spare). The input
 -- is true-radius threats, so the only caller-dependent term is
--- `margin` - the member set itself is agent-independent and could
--- be built once and shared (see the module doc).
+-- `margin` - the member set itself is agent-independent, so the
+-- lattice shares one build of it across searches (see `lattice`).
 -- @param obstacles array of `{ position, radius }` threats
 -- @param margin the agent's buffer in meters
 -- @treturn array of `{ c = Vec2, r = number }` buffered members
@@ -503,45 +513,180 @@ local function enclosing(g)
 	return { c = c, r = r, }
 end
 
---- Single-linkage cluster the buffered members whose rings touch
--- or overlap, and replace each group with one enclosing circle:
--- the group's anchors then sit on the blob's outline, so the
--- search detours around the group instead of weaving between its
--- members - while pricing stays on the members, because the
--- enclosing circle is never priced (it may swallow ground no
--- threat covers, e.g. the elbow of an L-shaped group). A lone
--- threat is its own cluster unchanged.
---
--- A group whose envelope contains the search start or the
--- destination contributes its members as anchor circles instead:
--- a point inside a circle has no tangents, so an envelope swallowing
--- a terminal would carry no anchors at all and degrade the search to
--- the straight line, priced through everything. The members stay
--- outside the terminal in the case that matters (the terminal sits
--- in the swallowed gap), which restores their start/goal-facing
--- anchors - and pricing was on them all along.
--- @tparam array members buffered `{ c = Vec2, r = number }` circles
+--- Build a directed tangent node for one tangent point under one
+-- rotation state: the immutable record shape shared by the lattice
+-- bank (lattice pair records) and the per-search bank (line
+-- records).
+-- @tparam table tp tangent-point record
+-- @param sigma rotation state, 1 or -1
+-- @treturn table the directed tangent node
+local function mktangent(tp, sigma)
+	return { kind = "tangent", tp = tp, pos = tp.pos, sigma = sigma, }
+end
+
+--- The terminal-independent threat lattice: one build per threat
+-- set and margin, shared by every search over it. Holds the
+-- buffered members, the cluster topology (each group's enclosing
+-- envelope plus its members - the topology depends on no
+-- terminal), and the lazily built record caches: bitangent pairs
+-- keyed by lattice index (both envelopes and members carry a
+-- lattice index, so the same records serve either anchor set),
+-- their tangent-point records, and the directed tangent and corner
+-- node tables A* keys its external bookkeeping against. Pair
+-- records build on first touch only, so circles no search anchors
+-- never pay for their pairs. Record ids come from this lattice's
+-- counter - line records ride it too - so every cached key stays
+-- stable and collision-free across searches.
+local Lattice = class("Lattice")
+
+--- Constructor. Assigns every circle its lattice index, the key
+-- all cached records are built under.
+-- @tparam array circles the index space: the buffered members
+--   followed by the cluster envelopes
+-- @tparam array clusters the cluster topology in first-member
+--   order, one `{ env, members }` record per group; empty for a
+--   plain circle set
+-- @param members [optional] the priced member circles
+-- @param margin [optional] the buffer the members were expanded
+--   with; the lattice's authoritative margin
+function Lattice:__init(circles, clusters, members, margin)
+	self.circles  = circles
+	self.clusters = clusters or {}
+	self.members  = members
+	self.margin   = margin
+	self._btid    = 0
+	self._pairs   = {}  -- [lo][hi] -> bitangent records of lo, hi
+	self._tn      = {}  -- [tpid][sigma] -> directed tangent node
+	self._cn      = {}  -- [tpid1][tpid2] -> corner node
+	for i, c in ipairs(circles) do
+		c._li = i
+	end
+end
+
+--- Allocate the next record id from this lattice's counter; pair
+-- records and the per-search line records draw from it alike, so
+-- no cached table keyed by id can collide across the two.
+-- @treturn number the fresh record id
+function Lattice:_nextid()
+	self._btid = self._btid + 1
+	return self._btid
+end
+
+--- Get or build the bitangent records between two lattice circles;
+-- one record per common tangent line, ids assigned at creation
+-- order - a warm lattice keeps the ids its first search gave it.
+-- Records whose tangent points coincide (tangent circles) are
+-- skipped as degenerate.
+-- @param i first circle lattice index
+-- @param j second circle lattice index
+-- @treturn array of bitangent records
+function Lattice:pair(i, j)
+	local lo, hi = i, j
+	if lo > hi then
+		lo, hi = hi, lo
+	end
+	local row = self._pairs[lo]
+	if row ~= nil and row[hi] ~= nil then
+		return row[hi]
+	end
+
+	local ci = self.circles[lo]
+	local cj = self.circles[hi]
+	local recs = {}
+	for _, bt in ipairs(bitangents(ci.c, ci.r, cj.c, cj.r)) do
+		if ptdist(bt.pa, bt.pb) > LEN_EPS then
+			recs[#recs + 1] = {
+				pa = bt.pa, pb = bt.pb,
+				ca = lo,    cb = hi,
+				id = self:_nextid(),
+			}
+		end
+	end
+	self._pairs[lo] = self._pairs[lo] or {}
+	self._pairs[lo][hi] = recs
+	return recs
+end
+
+--- Get or create the directed tangent node for a lattice tangent
+-- point under rotation state `sigma`; immutable, so the node is
+-- identity-stable across every search over the lattice.
+-- @tparam table tp tangent-point record of a lattice pair
+-- @param sigma rotation state, 1 or -1
+-- @treturn table the directed tangent node
+function Lattice:tnode(tp, sigma)
+	local bucket = self._tn[tp.id]
+	if bucket == nil then
+		bucket = {}
+		self._tn[tp.id] = bucket
+	end
+
+	local n = bucket[sigma]
+	if n == nil then
+		n = mktangent(tp, sigma)
+		bucket[sigma] = n
+	end
+	return n
+end
+
+--- Build the terminal-independent lattice for one threat set and
+-- buffer: expand the obstacles, cluster the buffered members into
+-- enclosing envelopes, and index every circle (members first,
+-- envelopes after) so either anchor set shares the record caches.
+-- The cluster topology is fixed here; which circles act as anchors
+-- for a given terminal pair is decided per search by `anchors`.
+-- @param obstacles array of `{ position, radius }` threats
+-- @param margin the agent's buffer in meters
+-- @treturn table the lattice
+local function build_lattice(obstacles, margin)
+	local members = expand(obstacles, margin)
+	local circles = {}
+	for i, m in ipairs(members) do
+		circles[i] = m
+	end
+	local groups, order = components(members)
+	local clusters = {}
+
+	for _, root in ipairs(order) do
+		local g = groups[root]
+		circles[#circles + 1] = enclosing(g)
+		clusters[#clusters + 1] = {
+			env     = circles[#circles],
+			members = g,
+		}
+	end
+	return Lattice(circles, clusters, members, margin)
+end
+
+--- Per-search anchor selection: one containment test per cluster,
+-- the only terminal-dependent step of the clustering. A group
+-- whose envelope contains the search start or the destination
+-- contributes its members as anchor circles instead of the
+-- envelope: a point inside a circle has no tangents, so an
+-- envelope swallowing a terminal would carry no anchors at all and
+-- degrade the search to the straight line, priced through
+-- everything. The members stay outside the terminal in the case
+-- that matters (the terminal sits in the swallowed gap), which
+-- restores their start/goal-facing anchors - and pricing was on
+-- them all along. The decision is taken fresh for every search, so
+-- a cached lattice never freezes one terminal's fallback onto
+-- another's.
+-- @tparam table lat the lattice
 -- @param startv search start, Vec2
 -- @param goalv destination, Vec2
 -- @treturn array of `{ c = Vec2, r = number }` anchor circles
-local function cluster(members, startv, goalv)
-	if #members == 0 then
-		return {}
-	end
-
-	local groups, order = components(members)
+local function anchors(lat, startv, goalv)
 	local out = {}
-	for _, root in ipairs(order) do
-		local g = groups[root]
-		local c = enclosing(g)
-		local a = vector.distance(c.c, startv) < c.r
-		local b = vector.distance(c.c, goalv) < c.r
+
+	for _, cl in ipairs(lat.clusters) do
+		local env = cl.env
+		local a = vector.distance(env.c, startv) < env.r
+		local b = vector.distance(env.c, goalv) < env.r
 		if a or b then
-			for i = 1, #g do
-				out[#out + 1] = g[i]
+			for i = 1, #cl.members do
+				out[#out + 1] = cl.members[i]
 			end
 		else
-			out[#out + 1] = c
+			out[#out + 1] = env
 		end
 	end
 	return out
@@ -584,15 +729,21 @@ end
 -- members. Nothing blocks: the direct start-goal edge is
 -- unconditional, so a route always exists - an enclosed
 -- destination or a start inside a ring is reachable, priced for
--- its exposure rather than refused.
+-- its exposure rather than refused. The terminal-independent
+-- geometry can be supplied pre-built (`opts.lattice`), in which
+-- case it owns the margin and no geometry is rebuilt.
 -- @param start start position, any table with x and y or x and z
 -- @param goal destination, same forms as `start`
 -- @param obstacles array of threats, each `{ position, radius }`
 --   with a position table carrying x and z (or x and y) and a radius
---   in meters
--- @param opts [optional] `{ margin }` override; `margin` is the
---   agent's buffer, the clearance circle added to every obstacle
---   radius (meters)
+--   in meters; ignored for the search when `opts.lattice` is given
+--   (the lattice's members price the edges), still priced against
+--   by the returned risk
+-- @param opts [optional] `{ margin, lattice }` override; `margin`
+--   is the agent's buffer, the clearance circle added to every
+--   obstacle radius (meters), and `lattice` is a pre-built lattice
+--   from `lattice()` for the same obstacles - when given, its
+--   margin governs and the search shares its cached records
 -- @treturn array [optional] of vertices
 --   `{ pos = Vec2, kind = kind }` from the start to the destination,
 --   kinds "origin", "tangent", "corner" and "goal"; nil only if the
@@ -602,7 +753,11 @@ end
 --   threat rings (0 on the degenerate start ~= goal route)
 local function route(start, goal, obstacles, opts)
 	opts = opts or {}
+	local lat = opts.lattice
 	local margin = opts.margin or DEFAULT_MARGIN
+	if lat ~= nil and lat.margin ~= nil then
+		margin = lat.margin
+	end
 	local startv = vector.Vec2(start)
 	local goalv  = vector.Vec2(goal)
 
@@ -611,9 +766,12 @@ local function route(start, goal, obstacles, opts)
 			 { pos = goalv,  kind = "goal", }, }, 0
 	end
 
-	local members = expand(obstacles, margin)
-	local anchors = cluster(members, startv, goalv)
-	local verts = SearchGraph(startv, goalv, anchors, members):run()
+	if lat == nil then
+		lat = build_lattice(obstacles, margin)
+	end
+	local verts = SearchGraph(startv, goalv,
+			       anchors(lat, startv, goalv),
+			       lat.members, lat):run()
 	if verts == nil then
 		return nil
 	end
@@ -633,31 +791,44 @@ end
 --- length plus the threat price of the distance flown inside the
 --- member circles, so the A* metric is exactly the route the AI
 --- will be commanded to fly, in-threat meters included. Two circle
---- sets ride along: `circles` (the clusters) generate anchors,
---- `members` (the real buffered threats) price edges. Edge
---- generation is lazy inside `neighbors()`, with tangent-point and
---- corner caches keeping node identity stable across calls, and no
---- edge is ever withheld for blocking - the graph is connected by
---- construction.
+--- sets ride along: `circles` (this search's anchors, drawn from
+--- the lattice's index space) generate anchors, `members` (the real
+--- buffered threats) price edges. Pair, tangent-point and directed
+--- node records live on the lattice and are shared by every search
+--- over it - identity stays stable even across graphs - while the
+--- start and goal line records and the fan-out edges stay
+--- per-search. Edge generation is lazy inside `neighbors()`, and
+--- no edge is ever withheld for blocking - the graph is connected
+--- by construction.
 SearchGraph = class("SearchGraph")
 
 --- Constructor.
 -- @param start start position, Vec2
 -- @param goal destination, Vec2
--- @param circles cluster circle array, `{ c = Vec2, r = number }`;
---   anchors are generated from these only
+-- @param circles anchor circle array for this search,
+--   `{ c = Vec2, r = number }`, drawn from the lattice's index
+--   space; anchors are generated from these only
 -- @param members buffered member array, `{ c = Vec2, r = number }`;
 --   edge prices are computed against these only
-function SearchGraph:__init(start, goal, circles, members)
+-- @param lattice [optional] the threat lattice the anchors come
+--   from; when nil a private one is built over `circles`, giving
+--   this graph its own record space
+function SearchGraph:__init(start, goal, circles, members, lattice)
 	self.start    = start
 	self.goal     = goal
 	self.circles  = circles
 	self.members  = members
-	self._btid    = 0
-	self._pairs   = {}  -- [i][j] -> bitangent records of circles i, j
-	self._points  = {}  -- [i] -> tangent-point records of circle i
-	self._tn      = {}  -- [tpid][sigma] -> directed tangent node
-	self._cn      = {}  -- [tpid1][tpid2] -> corner node
+	if lattice == nil then
+		lattice = Lattice(circles, nil, nil, nil)
+	end
+	self.lattice = lattice
+	self._idx    = {}  -- [position] -> lattice index snapshot
+	for i, c in ipairs(circles) do
+		self._idx[i] = c._li
+	end
+	self._points  = {}  -- [lattice index] -> tangent-point list
+	self._tn      = {}  -- [tpid][sigma] -> line-record tangent node
+	self._cn      = {}  -- [tpid1][tpid2] -> line-record corner node
 	self.startnode = { kind = "start", pos = start, }
 	self.goalnode  = {
 		kind = "goal",
@@ -668,134 +839,119 @@ function SearchGraph:__init(start, goal, circles, members)
 	}
 end
 
---- Get or create the bitangent records between two included circles;
--- one record per common tangent line, ids assigned at creation.
--- Records whose tangent points coincide (tangent circles) are
--- skipped as degenerate.
--- @param i first circle index
--- @param j second circle index
--- @treturn array of bitangent records
-function SearchGraph:_pair(i, j)
-	local lo, hi = i, j
-	if lo > hi then
-		lo, hi = hi, lo
-	end
-	local row = self._pairs[lo]
-	if row ~= nil and row[hi] ~= nil then
-		return row[hi]
-	end
-
-	local ci = self.circles[lo]
-	local cj = self.circles[hi]
-	local recs = {}
-	for _, bt in ipairs(bitangents(ci.c, ci.r, cj.c, cj.r)) do
-		if ptdist(bt.pa, bt.pb) > LEN_EPS then
-			self._btid = self._btid + 1
-			recs[#recs + 1] = {
-				pa = bt.pa, pb = bt.pb,
-				ca = lo,    cb = hi,
-				id = self._btid,
-			}
-		end
-	end
-	self._pairs[lo] = self._pairs[lo] or {}
-	self._pairs[lo][hi] = recs
-	return recs
-end
-
 --- Degenerate marker records: the start and goal points join the
 -- graph as zero-radius circles so each real circle also gains the
 -- two point-tangent corner anchors facing them (without these a
 -- lone circle would have no tangent points at all and could not be
 -- rounded). Only the circle-side end of such a record becomes a
 -- tangent point; the `line` field marks the record so the partner
--- edge back to the terminal point is never emitted.
+-- edge back to the terminal point is never emitted. Ids come from
+-- the lattice's counter, so line records and the lattice's pair
+-- records share one collision-free key space.
+-- @param line "start" or "goal", which terminal the record faces
+-- @param pvec the terminal point itself, Vec2
+-- @param circ the partner circle's lattice index
+-- @param oncirc the tangent point on that circle, Vec2
 -- @return a line record `{ pa, pb, ca, cb, id, line }`
 function SearchGraph:_linerec(line, pvec, circ, oncirc)
-	self._btid = self._btid + 1
+	local id = self.lattice:_nextid()
 	if line == "start" then
 		-- pa is the start point itself, pb on circle `circ`
 		return { pa = pvec, pb = oncirc, ca = 0, cb = circ,
-			 id = self._btid, line = line, }
+			 id = id, line = line, }
 	end
 	-- goal line: pa on circle `circ`, pb is the goal point
 	return { pa = oncirc, pb = pvec, ca = circ, cb = 0,
-		 id = self._btid, line = line, }
+		 id = id, line = line, }
 end
 
---- Add the start- and goal-facing point-tangent anchors of circle i
--- to `list`: the two tangent lines from the start point and the two
--- toward the goal. A point has exactly two tangents to a circle and
+--- Add the start- and goal-facing point-tangent anchors of an
+-- anchor circle to `list`: the two tangent lines from the start
+-- point and the two toward the goal. A point has exactly two
+-- tangents to a circle and
 -- the internal and external bitangents of the degenerate zero-radius
 -- pair coincide, so only the external records are used.
--- @param i circle index
+-- @param li the circle's lattice index
 -- @tparam table ci the circle record
 -- @param list tangent-point list to append to
-function SearchGraph:_linepoints(i, ci, list)
+function SearchGraph:_linepoints(li, ci, list)
 	for _, rec in ipairs(bitangents(self.start, 0, ci.c, ci.r)) do
 		if rec.kind == "external" and
 		   ptdist(rec.pa, rec.pb) > LEN_EPS then
 			list[#list + 1] = tpoint(self:_linerec("start",
-				rec.pa, i, rec.pb), "pb", self.circles)
+				rec.pa, li, rec.pb), "pb",
+				self.lattice.circles)
 		end
 	end
 	for _, rec in ipairs(bitangents(ci.c, ci.r, self.goal, 0)) do
 		if rec.kind == "external" and
 		   ptdist(rec.pa, rec.pb) > LEN_EPS then
 			list[#list + 1] = tpoint(self:_linerec("goal",
-				rec.pb, i, rec.pa), "pa", self.circles)
+				rec.pb, li, rec.pa), "pa",
+				self.lattice.circles)
 		end
 	end
 end
 
---- Get or build the tangent-point records of one cluster circle:
--- every tangent point it shares with any other cluster circle,
--- plus its start- and goal-facing point-tangent anchors. Every
--- cluster carries anchors - there is no blocking ring to shy away
--- from, so the anchors are the only thing that decides where the
--- route may turn.
--- @param i circle index
+--- Get the tangent-point records of one anchor circle of this
+-- search: every tangent point it shares with any other anchor
+-- (the lattice's pair records, shared across searches), plus its
+-- start- and goal-facing point-tangent anchors (this search's line
+-- records, rebuilt every search). Every anchor carries anchors -
+-- there is no blocking ring to shy away from, so the anchors are
+-- the only thing that decides where the route may turn.
+-- @param li the circle's lattice index
 -- @treturn array of tangent-point records
-function SearchGraph:_circlepoints(i)
-	local list = self._points[i]
+function SearchGraph:_circlepoints(li)
+	local list = self._points[li]
 	if list ~= nil then
 		return list
 	end
 
-	local ci = self.circles[i]
+	local ci = self.lattice.circles[li]
 	list = {}
-	for j in ipairs(self.circles) do
-		if j ~= i then
-			local lo, hi = i, j
+	for p in ipairs(self.circles) do
+		local lj = self._idx[p]
+		if lj ~= li then
+			local lo, hi = li, lj
 			if lo > hi then
 				lo, hi = hi, lo
 			end
-			for _, rec in ipairs(self:_pair(lo, hi)) do
-				if i == lo then
+			for _, rec in ipairs(self.lattice:pair(lo, hi)) do
+				if li == lo then
 					-- pa is on the lower-indexed
 					-- circle
 					list[#list + 1] =
-						tpoint(rec, "pa", self.circles)
+						tpoint(rec, "pa",
+						       self.lattice.circles)
 				else
 					-- pb is on the higher-indexed
 					-- circle
 					list[#list + 1] =
-						tpoint(rec, "pb", self.circles)
+						tpoint(rec, "pb",
+						       self.lattice.circles)
 				end
 			end
 		end
 	end
-	self:_linepoints(i, ci, list)
-	self._points[i] = list
+	self:_linepoints(li, ci, list)
+	self._points[li] = list
 	return list
 end
 
---- Get or create the directed tangent node for a tangent point under
--- rotation state `sigma`.
+--- Get the directed tangent node for a tangent point under rotation
+-- state `sigma`. Pair-record points resolve to the lattice's
+-- shared immutable bank; line-record points (this search's start
+-- and goal tangents) to the graph's own bank, so the two id spaces
+-- can never cross.
 -- @tparam table tp tangent-point record
 -- @param sigma rotation state, 1 or -1
 -- @treturn table the directed tangent node
 function SearchGraph:_tnode(tp, sigma)
+	if tp.rec.line == nil then
+		return self.lattice:tnode(tp, sigma)
+	end
+
 	local bucket = self._tn[tp.id]
 	if bucket == nil then
 		bucket = {}
@@ -804,8 +960,7 @@ function SearchGraph:_tnode(tp, sigma)
 
 	local n = bucket[sigma]
 	if n == nil then
-		n = { kind = "tangent", tp = tp, pos = tp.pos,
-		      sigma = sigma, }
+		n = mktangent(tp, sigma)
 		bucket[sigma] = n
 	end
 	return n
@@ -823,8 +978,8 @@ function SearchGraph:_neighbors_start(node)
 
 	out[self.goalnode] =
 		graph.Edge(legcost(self, node.pos, self.goal))
-	for i in ipairs(self.circles) do
-		for _, tp in ipairs(self:_circlepoints(i)) do
+	for p in ipairs(self.circles) do
+		for _, tp in ipairs(self:_circlepoints(self._idx[p])) do
 			local dx = tp.pos.x - node.pos.x
 			local dy = tp.pos.y - node.pos.y
 			local d2 = dx*dx + dy*dy
@@ -859,10 +1014,17 @@ function SearchGraph:_corner(node, t2, out)
 		return
 	end
 
-	local bucket = self._cn[tp.id]
+	-- both ends lattice records: the corner node is pure geometry
+	-- of the two points and rides the lattice's shared bank; a
+	-- line record in either end makes it this search's own
+	local bank = self._cn
+	if tp.rec.line == nil and t2.rec.line == nil then
+		bank = self.lattice._cn
+	end
+	local bucket = bank[tp.id]
 	if bucket == nil then
 		bucket = {}
-		self._cn[tp.id] = bucket
+		bank[tp.id] = bucket
 	end
 	local cn = bucket[t2.id]
 	if cn == nil then
@@ -908,7 +1070,7 @@ function SearchGraph:_neighbors_tangent(node)
 	if node.sigma == tp.rho and tp.rec.line == nil then
 		local q = tpoint(tp.rec,
 				 (tp.pt == "pa") and "pb" or "pa",
-				 self.circles)
+				 self.lattice.circles)
 		out[self:_tnode(q, -q.rho)] =
 			graph.Edge(legcost(self, tp.pos, q.pos))
 	end
@@ -997,6 +1159,11 @@ _t.segdist = segdist
 -- function definition.
 -- @within dct.ai.pathfind
 _t.penalty = penalty
+
+--- Build the terminal-independent threat lattice; see the function
+-- definition.
+-- @within dct.ai.pathfind
+_t.lattice = build_lattice
 
 --- The per-search visibility-graph adapter; see the class definition.
 -- @within dct.ai.pathfind

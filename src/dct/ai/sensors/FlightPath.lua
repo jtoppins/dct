@@ -17,7 +17,11 @@
 -- the graph small, and each route records how many meters of ring it
 -- flew as `path.risk`. The obstacle input is the true-radius threat
 -- set; the agent's own buffer (`pathmargin`) is applied per search,
--- so the set stays agent-independent. Air-only composition is
+-- so the set stays agent-independent. The terminal-independent
+-- geometry of that set caches per (threat signature, `pathmargin`)
+-- in a lattice shared by every search the sensor runs: setup and
+-- the TTL refresh stream pay one build, and only a threat change
+-- rebuilds. Air-only composition is
 -- enforced in two layers: the registry's `appliesTo` and the
 -- tracker's guard compose the sensor for Air agents only - ground
 -- units and ships get their own pathfinding later.
@@ -382,6 +386,9 @@ local FlightPath = class("FlightPath", Sensor)
 -- @param agent the Agent the sensor is attached to
 function FlightPath:__init(agent)
 	Sensor.__init(self, agent, 40)
+	self._lattice = nil
+	self._lattice_sig = nil
+	self._lattice_margin = nil
 end
 
 --- Spawn-time initialization: path every candidate synchronously so
@@ -400,6 +407,27 @@ function FlightPath:setup()
 	return true
 end
 
+--- The agent's threat lattice: the terminal-independent geometry
+-- of the current threat set and buffer, keyed by exactly the two
+-- inputs that change it - the threat signature and `pathmargin`.
+-- An unchanged key hands back the same object, so every candidate's
+-- forward path and return leg share one build; a changed key
+-- rebuilds immediately, the existing signature mechanism doing the
+-- invalidation with no extra generation counter.
+-- @param sig the current threat signature
+-- @tparam table threats the current obstacle set
+-- @param margin the agent's buffer in meters
+-- @treturn table the lattice for (sig, margin)
+function FlightPath:_getlattice(sig, threats, margin)
+	if self._lattice == nil or self._lattice_sig ~= sig or
+	   self._lattice_margin ~= margin then
+		self._lattice = pathfind.lattice(threats, margin)
+		self._lattice_sig = sig
+		self._lattice_margin = margin
+	end
+	return self._lattice
+end
+
 --- Recompute the stale entries of one candidate, at most two A*
 --- searches: the forward path from the agent's position to the
 --- destination, and the return leg from the destination to the best
@@ -407,7 +435,7 @@ end
 --- module, so a start inside a ring paths out through it and the
 --- search always returns; the entry is nil only if the search itself
 --- fails. Each route carries the meters of ring it flew as its
---- risk.
+--- risk, and both searches run over the agent's shared lattice.
 -- @param cand the candidate record `{ key, fact }`
 -- @param agentpos the agent's current position, Vec3
 -- @param sig the current threat signature
@@ -420,8 +448,10 @@ function FlightPath:_recompute(cand, agentpos, sig, home, homekey,
 	local agent   = self.agent
 	local fact    = cand.fact
 	local threats = collect_threats(agent)
+	local margin  = agent:getDescKey("pathmargin") or MARGIN
 	local opts    = {
-		margin = agent:getDescKey("pathmargin") or MARGIN,
+		margin  = margin,
+		lattice = self:_getlattice(sig, threats, margin),
 	}
 
 	if dopath then
@@ -459,15 +489,19 @@ end
 --- lane re-attempts a full route.
 -- @param fact the executed route's destination fact
 -- @param agentpos the agent's current position, Vec3
-function FlightPath:_rejoin(fact, agentpos)
+-- @param sig the current threat signature, keying the shared
+--   lattice the connector search runs over
+function FlightPath:_rejoin(fact, agentpos, sig)
 	local agent  = self.agent
 	local path   = fact.path
 	local fixidx = nearest_segment(path, agentpos)
 	local fixv   = vector.Vec2(path.points[fixidx].pos)
 
 	local threats = collect_threats(agent)
+	local margin = agent:getDescKey("pathmargin") or MARGIN
 	local opts = {
-		margin = agent:getDescKey("pathmargin") or MARGIN,
+		margin  = margin,
+		lattice = self:_getlattice(sig, threats, margin),
 	}
 	local verts = pathfind.route(vector.Vec2(agentpos), fixv,
 				     threats, opts)
@@ -563,7 +597,7 @@ function FlightPath:update()
 	if fact ~= nil and fact:getPosition() ~= nil and fact.path ~= nil
 	   and fact.path.origin ~= nil and
 	   corridor_exit(agentpos, fact.path) then
-		self:_rejoin(fact, agentpos)
+		self:_rejoin(fact, agentpos, sig)
 		return true
 	end
 	return false

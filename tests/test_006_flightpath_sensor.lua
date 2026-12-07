@@ -682,4 +682,149 @@ describe("dct.ai.sensors.FlightPath", function()
 			origin = tanker:getPosition(),
 		}), t3, MARGIN) > -1e-3)
 	end)
+
+	it("reuses the threat lattice until the signature changes",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		local lat = sensor._lattice
+		assert.is_not_nil(lat)
+
+		-- an unchanged (sig, margin) TTL refresh reuses the
+		-- same lattice object: both routes walk, nothing
+		-- rebuilds
+		dcsem.setTime(TTL + 1)
+		assert.is_true(sensor:update())
+		assert.is_equal(lat, sensor._lattice)
+		assert.is_true(sensor:update())
+		assert.is_equal(lat, sensor._lattice)
+		assert.is_false(sensor:update())
+
+		-- a threat write flips the signature: the next
+		-- recompute rebuilds immediately and reprices the
+		-- route against the new threat set
+		local oldsig =
+			agent:getFact(charkey("tanker-1")).path.sig
+		agent:getFact(threatkey("sam-1")).radius = 3500
+		assert.is_true(sensor:update())
+		assert.is_not_equal(lat, sensor._lattice)
+		assert.is_not_equal(oldsig,
+			agent:getFact(charkey("tanker-1")).path.sig)
+	end)
+
+	it("routes identically with a reused lattice as statelessly",
+	function()
+		-- the cache must not change a route: same vertices,
+		-- same risk, whether the lattice is fresh or shared
+		local obs = {
+			{ position = { x = 7000, y = 0, z = 0, },
+			  radius = 3000, },
+			{ position = { x = 10000, y = 0, z = -10000, },
+			  radius = 4000, },
+		}
+		local start = { x = 0, y = 0, z = 0, }
+		local goal = { x = 20000, y = 0, z = 0, }
+
+		local function same(a, b, ka, kb)
+			assert.is_equal(ka, kb)
+			assert.is_equal(#a, #b)
+			for i = 1, #a do
+				assert.is_equal(a[i].kind, b[i].kind)
+				assert.is_equal(a[i].pos.x, b[i].pos.x)
+				assert.is_equal(a[i].pos.y, b[i].pos.y)
+			end
+		end
+
+		local v1, r1 = pathfind.route(start, goal, obs,
+					      { margin = MARGIN, })
+		local lat = pathfind.lattice(obs, MARGIN)
+		local v2, r2 = pathfind.route(start, goal, obs,
+					      { margin = MARGIN,
+						lattice = lat, })
+		same(v1, v2, r1, r2)
+
+		-- a second search on the warm lattice still matches
+		-- a fresh stateless run
+		local v3, r3 = pathfind.route(start, goal, obs,
+					      { margin = MARGIN,
+						lattice = lat, })
+		same(v1, v3, r1, r3)
+	end)
+
+	it("keeps the envelope-contains-terminal fallback per-search",
+	function()
+		-- two overlapping rings cluster into one envelope;
+		-- a start inside the envelope must fall back to the
+		-- member anchors for its own search only - a cached
+		-- lattice must not freeze that decision onto the
+		-- next terminal pair
+		local obs = {
+			{ position = { x = 0, y = 0, z = 0, },
+			  radius = 3000, },
+			{ position = { x = 5000, y = 0, z = 0, },
+			  radius = 3000, },
+		}
+		-- the pair's envelope: center (2500, 0), radius
+		-- half the center distance plus one member radius
+		local envc, envr = 2500, 5500
+		local goal = { x = 2500, y = 0, z = -20000, }
+		local start_in = { x = 2500, y = 0, z = 4800, }
+		local start_out = { x = -5000, y = 0, z = 8000, }
+
+		local function vertex_on(verts, cx, cz, r)
+			for _, v in ipairs(verts) do
+				local dx = v.pos.x - cx
+				local dy = v.pos.y - cz
+				if math.abs(math.sqrt(dx*dx + dy*dy)
+					    - r) < 1e-6 then
+					return true
+				end
+			end
+			return false
+		end
+
+		local lat = pathfind.lattice(obs, 0)
+		-- laziness: no pair is built before a search
+		-- touches one
+		assert.is_nil(next(lat._pairs))
+
+		-- the start inside the envelope: members as
+		-- anchors, so the route rounds a member ring and
+		-- never the envelope
+		local r_in = pathfind.route(start_in, goal, obs,
+					    { margin = 0,
+					      lattice = lat, })
+		assert.is_true(vertex_on(r_in, 0, 0, 3000) or
+			vertex_on(r_in, 5000, 0, 3000))
+		assert.is_false(vertex_on(r_in, envc, 0, envr))
+
+		-- the member pair records the fallback built are
+		-- on the lattice, keyed under the members' indices
+		local pair = lat._pairs[1][2]
+		assert.is_not_nil(pair)
+
+		-- the same lattice with a start outside: the
+		-- envelope stays the anchor - the fallback did not
+		-- freeze onto this search
+		local r_out = pathfind.route(start_out, goal, obs,
+					     { margin = 0,
+					       lattice = lat, })
+		assert.is_true(vertex_on(r_out, envc, 0, envr))
+		assert.is_false(vertex_on(r_out, 0, 0, 3000) or
+			vertex_on(r_out, 5000, 0, 3000))
+
+		-- the fallback rerun on the warm lattice
+		-- reproduces its route exactly and reuses the
+		-- pair records instead of rebuilding them
+		local r_in2 = pathfind.route(start_in, goal, obs,
+					     { margin = 0,
+					       lattice = lat, })
+		assert.is_equal(#r_in, #r_in2)
+		for i = 1, #r_in do
+			assert.is_equal(r_in[i].pos.x, r_in2[i].pos.x)
+			assert.is_equal(r_in[i].pos.y, r_in2[i].pos.y)
+		end
+		assert.is_equal(pair, lat._pairs[1][2])
+	end)
 end)
