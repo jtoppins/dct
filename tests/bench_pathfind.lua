@@ -4,8 +4,10 @@
 --- (performance plan, Step 0). Driven by the `bench` and `bench-full`
 --- busted tasks: quick mode runs the fast scenarios, `#full` cases
 --- only in full mode. Assertions are validity-only - a route exists,
---- risk is >= 0, contested routes bill risk > 0 and picket/benign
---- routes bill 0 - never exact vertex counts, never timing budgets.
+--- risk is >= 0, contested routes bill risk > 0, benign and the
+--- fully anchored picket-5 bill 0, and the K-bounded picket-10/20
+--- bill the chords of the on-line rings their anchor set excluded -
+--- never exact vertex counts, never timing budgets.
 --- Every metric prints min/avg where the plan takes passes, plus the
 --- 70-agent fleet projection (per-agent number x 70), so a run
 --- answers the 16 ms question directly; the numbers are compared
@@ -235,7 +237,8 @@ describe("dct.ai.pathfind route scenarios", function()
 		local risk = bench_route("picket-5", pt(0),
 					pt(30000 * (5 + 1)),
 					picket(5), 3)
-		-- the gap weave stays in clear ground: bills 0
+		-- all 5 rings stay in the default K = 5 anchor set:
+		-- the gap weave stays in clear ground, bills 0
 		assert.is_true(risk < 1)
 	end)
 
@@ -243,7 +246,13 @@ describe("dct.ai.pathfind route scenarios", function()
 		local risk = bench_route("picket-10", pt(0),
 					pt(30000 * (10 + 1)),
 					picket(10), 1)
-		assert.is_true(risk < 1)
+		-- K = 5 anchors only rings 1-5 (all rank distance
+		-- 0; the lattice index breaks the tie): the route
+		-- cuts the excluded on-line rings 6-10 and bills
+		-- their chords, so only universal validity is
+		-- asserted - the precise pricing behavior is
+		-- test_005's pin, not the bench's
+		assert.is_true(risk >= 0)
 	end)
 
 	it("contested-10: terminals inside rings", function()
@@ -261,7 +270,10 @@ describe("dct.ai.pathfind route scenarios", function()
 		local risk = bench_route("picket-20", pt(0),
 					pt(30000 * (20 + 1)),
 					picket(20), 1)
-		assert.is_true(risk < 1)
+		-- same K-bounded construction as picket-10: rings
+		-- 6-20 leave the anchor set, stay pricing members,
+		-- and bill their chords when the route cuts them
+		assert.is_true(risk >= 0)
 	end)
 
 	it("contested-20: terminals inside rings, full mode only #full",

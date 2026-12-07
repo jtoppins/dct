@@ -17,11 +17,13 @@
 -- the graph small, and each route records how many meters of ring it
 -- flew as `path.risk`. The obstacle input is the true-radius threat
 -- set; the agent's own buffer (`pathmargin`) is applied per search,
--- so the set stays agent-independent. The terminal-independent
--- geometry of that set caches per (threat signature, `pathmargin`)
--- in a lattice shared by every search the sensor runs: setup and
--- the TTL refresh stream pay one build, and only a threat change
--- rebuilds. Air-only composition is
+-- so the set stays agent-independent, and likewise per search the
+-- anchor set is bounded to the `pathanchors` nearest circles of the
+-- corridor (a performance knob that never changes pricing). The
+-- terminal-independent geometry of that set caches per (threat
+-- signature, `pathmargin`) in a lattice shared by every search the
+-- sensor runs: setup and the TTL refresh stream pay one build, and
+-- only a threat change rebuilds. Air-only composition is
 -- enforced in two layers: the registry's `appliesTo` and the
 -- tracker's guard compose the sensor for Air agents only - ground
 -- units and ships get their own pathfinding later.
@@ -66,6 +68,15 @@ local utils    = require("dct.ai.utils")
 -- per search and overridden through the `pathmargin` desc key (a
 -- larger formation or a heavier type clears a wider ring).
 local MARGIN = 2778
+
+--- Default anchor-set bound in route circles: only the K circles
+-- nearest a search's start-goal segment generate anchors, so a
+-- heavily threatened agent's searches stay bounded in size.
+-- Overridden through the `pathanchors` desc key (a mission trading
+-- detour options for a smaller search graph); an excluded circle
+-- still prices the edges crossing it, so the bound costs detour
+-- options only, never correctness.
+local ANCHORS = 5
 
 --- Path entry age limit in seconds; a backstop behind the
 -- invalidation inputs, catching slow drift the epsilons miss.
@@ -450,8 +461,9 @@ function FlightPath:_recompute(cand, agentpos, sig, home, homekey,
 	local threats = collect_threats(agent)
 	local margin  = agent:getDescKey("pathmargin") or MARGIN
 	local opts    = {
-		margin  = margin,
-		lattice = self:_getlattice(sig, threats, margin),
+		margin      = margin,
+		lattice     = self:_getlattice(sig, threats, margin),
+		pathanchors = agent:getDescKey("pathanchors") or ANCHORS,
 	}
 
 	if dopath then
@@ -500,8 +512,9 @@ function FlightPath:_rejoin(fact, agentpos, sig)
 	local threats = collect_threats(agent)
 	local margin = agent:getDescKey("pathmargin") or MARGIN
 	local opts = {
-		margin  = margin,
-		lattice = self:_getlattice(sig, threats, margin),
+		margin      = margin,
+		lattice     = self:_getlattice(sig, threats, margin),
+		pathanchors = agent:getDescKey("pathanchors") or ANCHORS,
 	}
 	local verts = pathfind.route(vector.Vec2(agentpos), fixv,
 				     threats, opts)

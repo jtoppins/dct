@@ -27,10 +27,16 @@
 -- blob instead of weaving between its members, the smallest graph),
 -- while member circles price every edge - a synthetic cluster
 -- circle never invents risk over ground it swallowed, so an
--- uncovered gap is crossed on a straight line for free. The buffer
--- is the caller's per-agent clearance (the agent's own circle),
--- applied to true-radius obstacles here, so the input obstacle set
--- stays agent-independent.
+-- uncovered gap is crossed on a straight line for free. Per search
+-- only the `pathanchors` circles nearest the start-goal segment
+-- generate anchors (default 5, ranked by expanded-surface distance
+-- with lattice index breaking ties), which bounds the graph
+-- however many circles the agent carries: an excluded circle costs
+-- detour options, never correctness, because every circle still
+-- prices every edge that crosses it. The buffer is the caller's
+-- per-agent clearance (the agent's own circle), applied to
+-- true-radius obstacles here, so the input obstacle set stays
+-- agent-independent.
 --
 -- The terminal-independent geometry of that set - buffered members,
 -- cluster topology, and the lazily built bitangent, tangent-point
@@ -58,6 +64,12 @@ local astar  = require("dcsext.algorithms.search_astar")
 -- pass their own per-agent value; generous buffers also absorb the
 -- DCS AI's corner-cutting toward the rounded obstacle.
 local DEFAULT_MARGIN = 2778
+
+--- Default anchor-set bound: only the K circles nearest the
+-- search's start-goal segment generate anchors (see `anchors`).
+-- Purely a performance knob - it never blocks and never changes
+-- edge pricing.
+local DEFAULT_ANCHORS = 5
 
 --- Minimum segment length and minimum corner sub-segment length in
 -- meters; shorter geometry is degenerate and rejected.
@@ -657,6 +669,51 @@ local function build_lattice(obstacles, margin)
 	return Lattice(circles, clusters, members, margin)
 end
 
+--- Bound an anchor candidate set to the `k` circles nearest the
+-- search's start-goal segment: rank by expanded-surface distance -
+-- the distance from the segment to the ring's buffered surface,
+-- zero for a ring the segment passes through - with the lattice
+-- index breaking distance ties, so the bound is deterministic even
+-- in the degenerate case where every on-line ring ranks zero. The
+-- retained circles keep their selection order, so a set already
+-- within the bound is returned untouched.
+-- @tparam array candidates the anchor candidates, `{ c = Vec2,
+--   r = number }` circles carrying a lattice index
+-- @param startv search start, Vec2
+-- @param goalv destination, Vec2
+-- @param k the anchor-set bound
+-- @treturn array the retained anchor circles
+local function bound(candidates, startv, goalv, k)
+	local ranked = {}
+
+	for _, c in ipairs(candidates) do
+		ranked[#ranked + 1] = {
+			c  = c,
+			d  = math.max(0, segdist(startv, goalv, c.c)
+				      - c.r),
+			li = c._li,
+		}
+	end
+	table.sort(ranked, function(a, b)
+		if a.d ~= b.d then
+			return a.d < b.d
+		end
+		return a.li < b.li
+	end)
+
+	local keep = {}
+	for j = 1, k do
+		keep[ranked[j].c] = true
+	end
+	local out = {}
+	for _, c in ipairs(candidates) do
+		if keep[c] then
+			out[#out + 1] = c
+		end
+	end
+	return out
+end
+
 --- Per-search anchor selection: one containment test per cluster,
 -- the only terminal-dependent step of the clustering. A group
 -- whose envelope contains the search start or the destination
@@ -670,11 +727,19 @@ end
 -- them all along. The decision is taken fresh for every search, so
 -- a cached lattice never freezes one terminal's fallback onto
 -- another's.
+--
+-- Of the selected circles only the `k` nearest the start-goal
+-- segment generate anchors (see `bound`), so the bound is
+-- per-search performance only: an excluded circle still prices
+-- every edge crossing it (`legcost`), so it costs detour options,
+-- not correctness, and nothing is ever blocked or force-included.
 -- @tparam table lat the lattice
 -- @param startv search start, Vec2
 -- @param goalv destination, Vec2
+-- @param k [optional] anchor-set bound; defaults to the module
+--   default
 -- @treturn array of `{ c = Vec2, r = number }` anchor circles
-local function anchors(lat, startv, goalv)
+local function anchors(lat, startv, goalv, k)
 	local out = {}
 
 	for _, cl in ipairs(lat.clusters) do
@@ -688,6 +753,11 @@ local function anchors(lat, startv, goalv)
 		else
 			out[#out + 1] = env
 		end
+	end
+
+	k = k or DEFAULT_ANCHORS
+	if #out > k then
+		return bound(out, startv, goalv, k)
 	end
 	return out
 end
@@ -731,7 +801,10 @@ end
 -- destination or a start inside a ring is reachable, priced for
 -- its exposure rather than refused. The terminal-independent
 -- geometry can be supplied pre-built (`opts.lattice`), in which
--- case it owns the margin and no geometry is rebuilt.
+-- case it owns the margin and no geometry is rebuilt. The anchor
+-- set is bounded per search to the `pathanchors` circles nearest
+-- the start-goal segment; every ring still prices the edges, so
+-- the bound costs detour options only.
 -- @param start start position, any table with x and y or x and z
 -- @param goal destination, same forms as `start`
 -- @param obstacles array of threats, each `{ position, radius }`
@@ -739,11 +812,14 @@ end
 --   in meters; ignored for the search when `opts.lattice` is given
 --   (the lattice's members price the edges), still priced against
 --   by the returned risk
--- @param opts [optional] `{ margin, lattice }` override; `margin`
---   is the agent's buffer, the clearance circle added to every
---   obstacle radius (meters), and `lattice` is a pre-built lattice
---   from `lattice()` for the same obstacles - when given, its
---   margin governs and the search shares its cached records
+-- @param opts [optional] `{ margin, lattice, pathanchors }`
+--   override; `margin` is the agent's buffer, the clearance circle
+--   added to every obstacle radius (meters), and `lattice` is a
+--   pre-built lattice from `lattice()` for the same obstacles -
+--   when given, its margin governs and the search shares its
+--   cached records; `pathanchors` bounds the anchor set to the
+--   nearest K circles of the start-goal segment (default 5), a
+--   per-search performance knob that never changes pricing
 -- @treturn array [optional] of vertices
 --   `{ pos = Vec2, kind = kind }` from the start to the destination,
 --   kinds "origin", "tangent", "corner" and "goal"; nil only if the
@@ -770,7 +846,8 @@ local function route(start, goal, obstacles, opts)
 		lat = build_lattice(obstacles, margin)
 	end
 	local verts = SearchGraph(startv, goalv,
-			       anchors(lat, startv, goalv),
+			       anchors(lat, startv, goalv,
+					opts.pathanchors),
 			       lat.members, lat):run()
 	if verts == nil then
 		return nil
@@ -1164,6 +1241,10 @@ _t.penalty = penalty
 -- definition.
 -- @within dct.ai.pathfind
 _t.lattice = build_lattice
+
+--- Per-search anchor selection; see the function definition.
+-- @within dct.ai.pathfind
+_t.anchors = anchors
 
 --- The per-search visibility-graph adapter; see the class definition.
 -- @within dct.ai.pathfind

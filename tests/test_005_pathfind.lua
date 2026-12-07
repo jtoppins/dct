@@ -398,6 +398,147 @@ describe("pathfind", function()
 		end)
 	end)
 
+	describe("anchors", function()
+		--- Six disjoint rings: three on the start-goal line
+		-- (each ranks distance 0) and three off it at growing
+		-- distances, so K = 4 keeps the on-line three plus the
+		-- nearest off-line ring with no tie deciding it.
+		local function fixture()
+			local obs = {
+				ob(50000, 0, 5000),
+				ob(100000, 0, 5000),
+				ob(150000, 0, 5000),
+				ob(200000, 20000, 5000),
+				ob(250000, 35000, 5000),
+				ob(280000, 50000, 5000),
+			}
+			return obs, pathfind.lattice(obs, 0)
+		end
+
+		--- The lattice indexes every built bitangent pair record
+		-- touches: exactly the circles that generated anchors
+		-- during a search over it.
+		local function paired(lat)
+			local seen = {}
+			for lo, row in pairs(lat._pairs) do
+				seen[lo] = true
+				for hi in pairs(row) do
+					seen[hi] = true
+				end
+			end
+			local list = {}
+			for li in pairs(seen) do
+				list[#list + 1] = li
+			end
+			table.sort(list)
+			return list
+		end
+
+		--- Six on-line rings: the degenerate picket where every
+		-- candidate ranks distance 0.
+		local function picket()
+			local obs = {}
+			for i = 1, 6 do
+				obs[i] = ob(30000 * i, 0, 5000)
+			end
+			return obs
+		end
+
+		it("bounds the anchor set to the K nearest circles",
+		function()
+			local obs, lat = fixture()
+			local startv = vector.Vec2.new(0, 0)
+			local goalv = vector.Vec2.new(300000, 0)
+			local out = pathfind.anchors(lat, startv, goalv, 4)
+			assert.are.same(4, #out)
+			-- the three on-line envelopes (lattice indexes
+			-- 7-9) plus the nearest off-line ring (index 10),
+			-- in selection order; indexes 11-12 rank further
+			-- off the line and are dropped
+			local lis = {}
+			for _, c in ipairs(out) do
+				lis[#lis + 1] = c._li
+			end
+			assert.are.same({ 7, 8, 9, 10, }, lis)
+
+			-- the module default bound is K = 5
+			out = pathfind.anchors(lat, startv, goalv)
+			assert.are.same(5, #out)
+			assert.are.same(11, out[5]._li)
+
+			-- more K than circles retains everything
+			out = pathfind.anchors(lat, startv, goalv, 10)
+			assert.are.same(6, #out)
+
+			-- the search itself generates anchors from the
+			-- retained circles only: pair records exist for
+			-- their lattice indexes and no others
+			pathfind.route(startv, goalv, obs,
+				       { lattice = lat, pathanchors = 4, })
+			assert.are.same({ 7, 8, 9, 10, }, paired(lat))
+		end)
+
+		it("breaks distance ties by lattice index", function()
+			local lat = pathfind.lattice(picket(), 0)
+			local startv = vector.Vec2.new(0, 0)
+			local goalv = vector.Vec2.new(300000, 0)
+			local out = pathfind.anchors(lat, startv, goalv, 3)
+			assert.are.same(3, #out)
+			-- every ring ranks 0, so the lattice index alone
+			-- keeps the envelopes of rings 1-3
+			local lis = {}
+			for _, c in ipairs(out) do
+				lis[#lis + 1] = c._li
+			end
+			assert.are.same({ 7, 8, 9, }, lis)
+		end)
+
+		it("prices rings excluded from the anchor set", function()
+			local obs = picket()
+			local start = { x = 0, y = 0, z = 0, }
+			local goal = { x = 30000 * 7, y = 0, z = 0, }
+
+			-- every ring retained: the weave rounds them
+			-- all and bills nothing
+			local _, risk1 = pathfind.route(start, goal, obs,
+				{ margin = 0, pathanchors = 10, })
+			assert.is_true(risk1 < 1)
+
+			-- K = 3 retains rings 1-3; rings 4-6 leave the
+			-- anchor set but stay pricing members: the
+			-- route cuts them and bills their chords
+			local lat = pathfind.lattice(obs, 0)
+			local r2, risk2 = pathfind.route(start, goal, obs,
+				{ lattice = lat, pathanchors = 3, })
+			assert.is_true(risk2 > 0)
+			assert.is_true(clearance(r2, { obs[4], obs[5],
+						   obs[6], }, 0) < 0)
+		end)
+
+		it("keeps tangent clearance from every retained anchor",
+		function()
+			local obs = picket()
+			local start = { x = 0, y = 0, z = 0, }
+			local goal = { x = 30000 * 7, y = 0, z = 0, }
+			local lat = pathfind.lattice(obs, 0)
+			local r = pathfind.route(start, goal, obs,
+				{ lattice = lat, pathanchors = 3, })
+
+			-- the retained anchors' buffered rings, taken
+			-- from the selection itself: the route rounds
+			-- each of them, tangency allowed
+			local kept = {}
+			for _, c in ipairs(pathfind.anchors(lat,
+					vector.Vec2.new(0, 0),
+					vector.Vec2.new(210000, 0), 3)) do
+				kept[#kept + 1] = { position = c.c,
+						   radius = c.r, }
+			end
+			assert.are.same(3, #kept)
+			assert.is_true(clearance(r, kept, 0) > -1e-6)
+		end)
+	end)
+
 	describe("SearchGraph", function()
 		it("caches nodes across neighbors calls", function()
 			local circles = {
