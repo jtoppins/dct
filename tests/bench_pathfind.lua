@@ -110,25 +110,86 @@ local function bench_route(name, start, goal, threats, passes)
 	return risk
 end
 
---- fake agent: just the memory, desc-key, position, and plan surface
---- the FlightPath sensor reads (test_006's memory-only stub; no
---- world state, so the facts-only contract holds by construction)
+-- mirrors the real Agent's fact-store threat test: the generation
+-- counters only advance on THREAT-type facts for the threat counter
+local function is_threat_fact(fact)
+	return fact ~= nil and fact.type == Fact.TYPES.THREAT
+end
+
+--- fake agent: just the memory, its generation counters, desc-key,
+--- position, and plan surface the FlightPath sensor reads
+--- (test_006's memory-only stub; no world state, so the
+--- facts-only contract holds by construction; the counter surface
+--- mirrors the real Agent's fact store)
 local function mkagent(x, z)
 	local agent = {
-		_memory   = {},
-		_factcntr = 1,
-		_point    = { x = x or 0, y = 0, z = z or 0, },
-		_plan     = nil,
-		desc      = {},
+		_memory    = {},
+		_factcntr  = 1,
+		_factgen   = 0,
+		_threatgen = 0,
+		_point     = { x = x or 0, y = 0, z = z or 0, },
+		_plan      = nil,
+		desc       = {},
 	}
 
 	function agent:setFact(key, fact)
+		local prev
+		if key ~= nil then
+			prev = self._memory[key]
+		end
 		if key == nil then
 			key = self._factcntr
 			self._factcntr = self._factcntr + 1
 		end
 		self._memory[key] = fact
+		self._factgen = self._factgen + 1
+		if is_threat_fact(fact) or is_threat_fact(prev) then
+			self._threatgen = self._threatgen + 1
+		end
 		return key
+	end
+
+	function agent:deleteFacts(test)
+		local deleted = {}
+		for key, fact in pairs(self._memory) do
+			if test(fact, key) then
+				self._memory[key] = nil
+				deleted[key] = fact
+			end
+		end
+		if next(deleted) ~= nil then
+			self._factgen = self._factgen + 1
+			for _, fact in pairs(deleted) do
+				if is_threat_fact(fact) then
+					self._threatgen =
+						self._threatgen + 1
+				end
+			end
+		end
+		return deleted
+	end
+
+	function agent:deleteAllFacts()
+		local hadthreat = false
+		for _, fact in pairs(self._memory) do
+			if is_threat_fact(fact) then
+				hadthreat = true
+				break
+			end
+		end
+		self._memory = {}
+		self._factgen = self._factgen + 1
+		if hadthreat then
+			self._threatgen = self._threatgen + 1
+		end
+	end
+
+	function agent:getFactGen()
+		return self._factgen
+	end
+
+	function agent:getThreatGen()
+		return self._threatgen
 	end
 
 	function agent:getFact(key)

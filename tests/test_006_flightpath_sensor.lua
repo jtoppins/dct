@@ -12,30 +12,92 @@ local CharacterFact = require("dct.objects.CharacterFact")
 local ThreatFact = require("dct.objects.ThreatFact")
 local ValueFact  = require("dct.objects.ValueFact")
 local FlightPath = require("dct.ai.sensors.FlightPath")
+local Agent      = require("dct.ai.Agent")
 
 local TTL = 300 -- matches the sensor's TTL constant
 local MARGIN = 2778 -- matches the sensor's margin constant
 
--- fake agent: just the memory, desc-key, position, and plan surface
--- the FlightPath sensor reads. There is deliberately no world state
--- here - if the sensor wrote world state it would error, pinning the
--- facts-only contract by construction.
+-- mirrors the real Agent's fact-store threat test: the generation
+-- counters only advance on THREAT-type facts for the threat counter
+local function is_threat_fact(fact)
+	return fact ~= nil and fact.type == Fact.TYPES.THREAT
+end
+
+-- fake agent: just the memory, its generation counters, desc-key,
+-- position, and plan surface the FlightPath sensor reads. There is
+-- deliberately no world state here - if the sensor wrote world
+-- state it would error, pinning the facts-only contract by
+-- construction. The counter surface (fields, accessors, bumping
+-- write/delete paths) mirrors the real Agent's fact store.
 local function mkagent(x, z)
 	local agent = {
-		_memory   = {},
-		_factcntr = 1,
-		_point    = { x = x or 0, y = 0, z = z or 0, },
-		_plan     = nil,
-		desc      = {},
+		_memory    = {},
+		_factcntr  = 1,
+		_factgen   = 0,
+		_threatgen = 0,
+		_point     = { x = x or 0, y = 0, z = z or 0, },
+		_plan      = nil,
+		desc       = {},
 	}
 
 	function agent:setFact(key, fact)
+		local prev
+		if key ~= nil then
+			prev = self._memory[key]
+		end
 		if key == nil then
 			key = self._factcntr
 			self._factcntr = self._factcntr + 1
 		end
 		self._memory[key] = fact
+		self._factgen = self._factgen + 1
+		if is_threat_fact(fact) or is_threat_fact(prev) then
+			self._threatgen = self._threatgen + 1
+		end
 		return key
+	end
+
+	function agent:deleteFacts(test)
+		local deleted = {}
+		for key, fact in pairs(self._memory) do
+			if test(fact, key) then
+				self._memory[key] = nil
+				deleted[key] = fact
+			end
+		end
+		if next(deleted) ~= nil then
+			self._factgen = self._factgen + 1
+			for _, fact in pairs(deleted) do
+				if is_threat_fact(fact) then
+					self._threatgen =
+						self._threatgen + 1
+				end
+			end
+		end
+		return deleted
+	end
+
+	function agent:deleteAllFacts()
+		local hadthreat = false
+		for _, fact in pairs(self._memory) do
+			if is_threat_fact(fact) then
+				hadthreat = true
+				break
+			end
+		end
+		self._memory = {}
+		self._factgen = self._factgen + 1
+		if hadthreat then
+			self._threatgen = self._threatgen + 1
+		end
+	end
+
+	function agent:getFactGen()
+		return self._factgen
+	end
+
+	function agent:getThreatGen()
+		return self._threatgen
 	end
 
 	function agent:getFact(key)
@@ -465,6 +527,10 @@ describe("dct.ai.sensors.FlightPath", function()
 			agent:getFact(charkey("tanker-1")).path.sig
 		local t1 = agent:getFact(threatkey("sam-1"))
 		t1.radius = 3500
+		-- the mutation goes through the fact store: the
+		-- synchronous generation bump is what invalidates
+		-- the sensor's cached signature
+		agent:setFact(threatkey("sam-1"), t1)
 
 		-- the tanker sorts first in key order: its entries
 		-- re-key to the new signature, one candidate per tick
@@ -706,7 +772,9 @@ describe("dct.ai.sensors.FlightPath", function()
 		-- route against the new threat set
 		local oldsig =
 			agent:getFact(charkey("tanker-1")).path.sig
-		agent:getFact(threatkey("sam-1")).radius = 3500
+		local t1 = agent:getFact(threatkey("sam-1"))
+		t1.radius = 3500
+		agent:setFact(threatkey("sam-1"), t1)
 		assert.is_true(sensor:update())
 		assert.is_not_equal(lat, sensor._lattice)
 		assert.is_not_equal(oldsig,
@@ -826,5 +894,205 @@ describe("dct.ai.sensors.FlightPath", function()
 			assert.is_equal(r_in[i].pos.y, r_in2[i].pos.y)
 		end
 		assert.is_equal(pair, lat._pairs[1][2])
+	end)
+
+	it("bumps the fact-store generation counters on writes and deletes",
+	function()
+		local agent = Agent("test", 2)
+
+		assert.is_equal(0, agent:getFactGen())
+		assert.is_equal(0, agent:getThreatGen())
+
+		-- any fact write advances the fact-store counter
+		agent:setFact("home-1",
+			      mkhomebase("home-1", 1, 0, -20000))
+		assert.is_equal(1, agent:getFactGen())
+		assert.is_equal(0, agent:getThreatGen())
+
+		-- a THREAT write advances both
+		agent:setFact(threatkey("sam-1"),
+			      mkthreat("sam-1", 7000, 0, 3000))
+		assert.is_equal(2, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- a non-threat deletion leaves the threat counter
+		-- alone
+		agent:deleteFacts(function(_, key)
+			return key == "home-1"
+		end)
+		assert.is_equal(3, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- a THREAT deletion bumps too: a deleted obstacle
+		-- changes the signature as surely as a written one
+		agent:deleteFacts(function(_, key)
+			return key == threatkey("sam-1")
+		end)
+		assert.is_equal(4, agent:getFactGen())
+		assert.is_equal(2, agent:getThreatGen())
+
+		-- clearing a threat through the write path counts
+		-- as a deletion as well
+		agent:setFact(threatkey("sam-2"),
+			      mkthreat("sam-2", 10000, -10000, 4000))
+		assert.is_equal(5, agent:getFactGen())
+		assert.is_equal(3, agent:getThreatGen())
+		agent:setFact(threatkey("sam-2"), nil)
+		assert.is_equal(6, agent:getFactGen())
+		assert.is_equal(4, agent:getThreatGen())
+
+		-- a wipe with a threat present bumps both; wiping a
+		-- threat-free store leaves the threat counter alone
+		agent:setFact(threatkey("sam-3"),
+			      mkthreat("sam-3", 14000, 0, 2000))
+		agent:deleteAllFacts()
+		assert.is_equal(8, agent:getFactGen())
+		assert.is_equal(6, agent:getThreatGen())
+		agent:deleteAllFacts()
+		assert.is_equal(9, agent:getFactGen())
+		assert.is_equal(6, agent:getThreatGen())
+	end)
+
+	it("rebuilds the threat signature only on a threat write",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		local sig = sensor._sig
+		local siggen = sensor._sig_gen
+		local lat = sensor._lattice
+		assert.is_not_nil(sig)
+		assert.is_equal(agent:getThreatGen(), sensor._sig_gen)
+
+		-- no writes: the cached signature and the lattice
+		-- stand unchanged across updates
+		assert.is_false(sensor:update())
+		assert.is_equal(siggen, sensor._sig_gen)
+		assert.is_equal(sig, sensor._sig)
+		assert.is_equal(lat, sensor._lattice)
+		assert.is_false(sensor:update())
+		assert.is_equal(siggen, sensor._sig_gen)
+		assert.is_equal(lat, sensor._lattice)
+
+		-- a non-threat write bumps the fact-store counter
+		-- only: the signature is not rebuilt
+		agent:setFact(Fact.KEYS.FUEL, ValueFact(50, 1))
+		assert.is_equal(siggen, agent:getThreatGen())
+		assert.is_false(sensor:update())
+		assert.is_equal(siggen, sensor._sig_gen)
+		assert.is_equal(sig, sensor._sig)
+		assert.is_equal(lat, sensor._lattice)
+
+		-- a THREAT write bumps the threat generation: the
+		-- next update rebuilds the signature, reprices the
+		-- stale routes against it, and rebuilds the lattice
+		-- on the new key
+		local t1 = agent:getFact(threatkey("sam-1"))
+		t1.radius = 3500
+		agent:setFact(threatkey("sam-1"), t1)
+		assert.is_equal(siggen + 1, agent:getThreatGen())
+		assert.is_true(sensor:update())
+		assert.is_equal(agent:getThreatGen(), sensor._sig_gen)
+		assert.is_not_equal(sig, sensor._sig)
+		assert.is_not_equal(lat, sensor._lattice)
+		assert.is_not_equal(sig,
+			agent:getFact(charkey("tanker-1")).path.sig)
+	end)
+
+	it("bumps the threat generation on a threat delete", function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		local sig = sensor._sig
+		local siggen = sensor._sig_gen
+		local lat = sensor._lattice
+
+		agent:deleteFacts(function(_, key)
+			return key == threatkey("sam-1")
+		end)
+		assert.is_equal(siggen + 1, agent:getThreatGen())
+
+		-- the deleted obstacle changes the signature: the
+		-- next update rebuilds it and reprices the stale
+		-- routes against the smaller obstacle set
+		assert.is_true(sensor:update())
+		assert.is_equal(agent:getThreatGen(), sensor._sig_gen)
+		assert.is_not_equal(sig, sensor._sig)
+		assert.is_not_equal(lat, sensor._lattice)
+	end)
+
+	it("reuses the candidate list until any fact write", function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		local cands = sensor._cands
+		local gen = agent:getFactGen()
+		assert.is_not_nil(cands)
+
+		-- nothing written: the sorted list is reused as-is
+		assert.is_false(sensor:update())
+		assert.is_equal(cands, sensor._cands)
+		assert.is_false(sensor:update())
+		assert.is_equal(cands, sensor._cands)
+		assert.is_equal(gen, agent:getFactGen())
+
+		-- any fact write re-derives it: a fresh list with
+		-- the same candidates in the same key order
+		agent:setFact(Fact.KEYS.FUEL, ValueFact(50, 1))
+		assert.is_equal(gen + 1, agent:getFactGen())
+		assert.is_false(sensor:update())
+		assert.is_not_equal(cands, sensor._cands)
+		assert.is_equal(#cands, #sensor._cands)
+		for i = 1, #cands do
+			assert.is_equal(cands[i].key,
+				sensor._cands[i].key)
+		end
+
+		-- a deletion re-derives it too: the dropped
+		-- candidate leaves the list
+		cands = sensor._cands
+		agent:deleteFacts(function(_, key)
+			return key == charkey("tanker-1")
+		end)
+		assert.is_false(sensor:update())
+		assert.is_not_equal(cands, sensor._cands)
+		assert.is_equal(#cands - 1, #sensor._cands)
+	end)
+
+	it("reuses the homebase selection until any fact write",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		local home, homekey = sensor:_getbesthome()
+		local hgen = sensor._home_gen
+		assert.is_equal("home-1", homekey)
+		assert.is_equal(agent:getFactGen(), hgen)
+
+		-- nothing written: the same pair is returned and the
+		-- selection generation does not move
+		local home2, homekey2 = sensor:_getbesthome()
+		assert.is_equal(home, home2)
+		assert.is_equal(homekey, homekey2)
+		assert.is_false(sensor:update())
+		assert.is_equal(hgen, sensor._home_gen)
+
+		-- any fact write re-derives the selection on the new
+		-- generation; no homebase fact changed, so the pair
+		-- comes back identical
+		agent:setFact(Fact.KEYS.FUEL, ValueFact(50, 1))
+		assert.is_false(sensor:update())
+		assert.is_equal(hgen + 1, sensor._home_gen)
+		local home3, homekey3 = sensor:_getbesthome()
+		assert.is_equal(home, home3)
+		assert.is_equal(homekey, homekey3)
+
+		-- a homebase lost outside the write path still
+		-- invalidates the cached pair: selection must stay
+		-- identical to a fresh one
+		agent._memory["home-1"] = nil
+		local home4, homekey4 = sensor:_getbesthome()
+		assert.is_nil(home4)
+		assert.is_nil(homekey4)
 	end)
 end)

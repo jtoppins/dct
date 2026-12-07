@@ -33,7 +33,12 @@
 -- for facts composed later, e.g. a tanker discovered at a FindTanker
 -- expiry), otherwise the first candidate whose path or return leg is
 -- stale - destination moved, threat signature changed, best-homebase
--- identity changed, or the entry's age exceeded the TTL. The agent's
+-- identity changed, or the entry's age exceeded the TTL. The
+-- signature string, the sorted candidate list, and the
+-- best-homebase selection are cached against the fact store's
+-- generation counters and rebuild only when a fact write or delete
+-- bumps them, so a validation-only tick rebuilds none of them. The
+-- agent's
 -- position is deliberately not a staleness input: measuring drift
 -- from a path's origin conflates route progress with displacement
 -- and at jet speeds would fire every tick, starving Planning;
@@ -200,45 +205,58 @@ end
 --- inactive candidates are never agent-position-checked - route
 --- progress belongs to the executed-route corridor check, and
 --- consumption-time projection absorbs a stale origin at pricing
---- and render time.
+--- and render time. The distance is the scalar transcription of
+--- `vector.distance` - the `b - a` component differences and the
+--- magnitude walk's sum order - so the staleness threshold flips
+--- at exactly the same float without the intermediate Vec3.
 -- @param sig the current threat signature
 -- @param fact the candidate fact
+-- @param now the update pass's `timer.getTime()` snapshot
 -- @treturn boolean
-local function path_stale(sig, fact)
+local function path_stale(sig, fact, now)
 	local p = fact.path
 
 	if p == nil or p.sig ~= sig then
 		return true
 	end
-	if timer.getTime() - p.time > TTL then
+	if now - p.time > TTL then
 		return true
 	end
 
-	local last = p.points[#p.points]
-	return vector.distance(last.pos, fact:getPosition()) > DEST_EPS
+	local pos = fact:getPosition()
+	local last = p.points[#p.points].pos
+	local dx = pos.x - last.x
+	local dy = pos.y - last.y
+	local dz = pos.z - last.z
+	return math.sqrt(dx^2 + dy^2 + dz^2) > DEST_EPS
 end
 
 --- Is a candidate's return leg stale? Same inputs as the forward
 --- path except agent position (never an input) plus the
 --- best-homebase identity: the entry records the homebase key it
---- was priced to.
+--- was priced to. The distance is the scalar transcription of
+--- `vector.distance`, exactly as in the forward predicate above.
 -- @param sig the current threat signature
 -- @param fact the candidate fact
--- @tparam table home the best homebase fact
+-- @param homepos the best homebase fact's position
 -- @param homekey the best homebase fact's memory key
+-- @param now the update pass's `timer.getTime()` snapshot
 -- @treturn boolean
-local function retpath_stale(sig, fact, home, homekey)
+local function retpath_stale(sig, fact, homepos, homekey, now)
 	local p = fact.retpath
 
 	if p == nil or p.sig ~= sig or p.home ~= homekey then
 		return true
 	end
-	if timer.getTime() - p.time > TTL then
+	if now - p.time > TTL then
 		return true
 	end
 
-	local last = p.points[#p.points]
-	return vector.distance(last.pos, home:getPosition()) > DEST_EPS
+	local last = p.points[#p.points].pos
+	local dx = homepos.x - last.x
+	local dy = homepos.y - last.y
+	local dz = homepos.z - last.z
+	return math.sqrt(dx^2 + dy^2 + dz^2) > DEST_EPS
 end
 
 --- Does a candidate owe a return leg? Every non-homebase candidate
@@ -368,16 +386,19 @@ end
 --- Fast lane: the first candidate missing its path or an owed return
 --- leg; return legs a candidate no longer owes are dropped in
 --- passing. Facts composed later are served by this before any
---- staleness scan.
+--- staleness scan. The owed test is the flattened `owed_return`
+--- over the hoisted homebase position - home cannot change mid
+--- scan, so one read serves the whole walk.
 -- @tparam table cands the candidates in key order
--- @tparam table home the best homebase fact
+-- @tparam table homepos the best homebase fact's position, or nil
 -- @treturn table [optional] the candidate record `{ key, fact }`
 -- @treturn [optional] boolean recompute the forward path
 -- @treturn [optional] boolean recompute the return leg
-local function pathless(cands, home)
+local function pathless(cands, homepos)
 	for _, cand in ipairs(cands) do
 		local f = cand.fact
-		local owed = owed_return(f, home)
+		local owed = homepos ~= nil and
+			not utils.is_homebase_fact(f)
 		if not owed and f.retpath ~= nil then
 			f.retpath = nil
 		end
@@ -400,6 +421,68 @@ function FlightPath:__init(agent)
 	self._lattice = nil
 	self._lattice_sig = nil
 	self._lattice_margin = nil
+	self._sig = nil
+	self._sig_gen = nil
+	self._cands = nil
+	self._cands_gen = nil
+	self._home = nil
+	self._homekey = nil
+	self._home_gen = nil
+end
+
+--- The agent's current threat signature, cached against the fact
+--- store's threat generation: the signature string rebuilds only
+--- when a THREAT fact write or delete bumps the generation, and
+--- every other update reuses the cached string for the staleness
+--- comparison - the stored `sig` on path entries is unchanged,
+--- only this recomputation is gated.
+-- @treturn string the threat signature
+function FlightPath:_getsig()
+	local gen = self.agent:getThreatGen()
+	if self._sig_gen ~= gen then
+		self._sig = threat_sig(self.agent)
+		self._sig_gen = gen
+	end
+	return self._sig
+end
+
+--- The destination candidates in stable key order, cached against
+--- the fact store's generation: any fact write or delete
+--- re-derives the list, every other update reuses it - the
+--- per-entry staleness checks still run on each update, only this
+--- list's re-derivation is gated.
+-- @treturn array of `{ key, fact }` sorted by key
+function FlightPath:_getcands()
+	local gen = self.agent:getFactGen()
+	if self._cands_gen ~= gen then
+		self._cands = candidates(self.agent)
+		self._cands_gen = gen
+	end
+	return self._cands
+end
+
+--- The best homebase fact and its memory key, cached against the
+--- fact store's generation: the selection depends on memory
+--- membership and confidence - never on position - so any fact
+--- write or delete re-derives the pair and every other update
+--- reuses it. The pair must stay identical to a fresh selection,
+--- so a cached homebase fact no longer present in memory
+--- re-derives even without a generation bump.
+-- @return table [optional] the best homebase fact, nil when none
+-- @return [optional] the fact's memory key, nil alongside the fact
+function FlightPath:_getbesthome()
+	local agent = self.agent
+	local gen = agent:getFactGen()
+
+	if self._home_gen ~= gen or
+	   (self._home ~= nil and
+	    agent:getFact(self._homekey) ~= self._home) then
+		self._home, self._homekey = utils.find_best_fact(
+			agent, utils.is_homebase_fact,
+			utils.max_obj_confidence)
+		self._home_gen = gen
+	end
+	return self._home, self._homekey
 end
 
 --- Spawn-time initialization: path every candidate synchronously so
@@ -407,11 +490,10 @@ end
 -- @return boolean; always true, the setup succeeded
 function FlightPath:setup()
 	local agentpos = vector.Vec3(self.agent:getPoint())
-	local sig = threat_sig(self.agent)
-	local home, homekey = utils.find_best_fact(self.agent,
-		utils.is_homebase_fact, utils.max_obj_confidence)
+	local sig = self:_getsig()
+	local home, homekey = self:_getbesthome()
 
-	for _, cand in ipairs(candidates(self.agent)) do
+	for _, cand in ipairs(self:_getcands()) do
 		self:_recompute(cand, agentpos, sig, home, homekey,
 				true, owed_return(cand.fact, home))
 	end
@@ -563,18 +645,27 @@ end
 -- @treturn [optional] boolean recompute the forward path
 -- @treturn [optional] boolean recompute the return leg
 function FlightPath:_scan(sig, home, homekey)
-	local cands = candidates(self.agent)
+	local cands = self:_getcands()
+	local homepos
+	if home ~= nil then
+		homepos = home:getPosition()
+	end
+	-- one clock read per pass: every staleness decision in the
+	-- walk is made against the same instant
+	local now = timer.getTime()
 
-	local cand, dopath, doret = pathless(cands, home)
+	local cand, dopath, doret = pathless(cands, homepos)
 	if cand ~= nil then
 		return cand, dopath, doret
 	end
 
 	for _, entry in ipairs(cands) do
 		local f = entry.fact
-		local owed = owed_return(f, home)
-		local ps = path_stale(sig, f)
-		local rs = owed and retpath_stale(sig, f, home, homekey)
+		local owed = homepos ~= nil and
+			not utils.is_homebase_fact(f)
+		local ps = path_stale(sig, f, now)
+		local rs = owed and retpath_stale(sig, f, homepos,
+			homekey, now)
 		if ps or rs then
 			return entry, ps, rs
 		end
@@ -594,24 +685,28 @@ end
 --     ran this tick, stopping further sensor processing for this
 --     update window
 function FlightPath:update()
-	local agentpos = vector.Vec3(self.agent:getPoint())
-	local sig = threat_sig(self.agent)
-	local home, homekey = utils.find_best_fact(self.agent,
-		utils.is_homebase_fact, utils.max_obj_confidence)
+	local point = self.agent:getPoint()
+	local sig = self:_getsig()
+	local home, homekey = self:_getbesthome()
 
 	local cand, dopath, doret = self:_scan(sig, home, homekey)
 	if cand ~= nil then
-		self:_recompute(cand, agentpos, sig, home, homekey,
-				dopath, doret)
+		self:_recompute(cand, vector.Vec3(point), sig, home,
+				homekey, dopath, doret)
 		return true
 	end
 
 	local fact = executed_destination(self.agent)
 	if fact ~= nil and fact:getPosition() ~= nil and fact.path ~= nil
-	   and fact.path.origin ~= nil and
-	   corridor_exit(agentpos, fact.path) then
-		self:_rejoin(fact, agentpos, sig)
-		return true
+	   and fact.path.origin ~= nil then
+		-- the copy serves only the corridor walk and the
+		-- rejoin splice; a validation-only tick never builds
+		-- one
+		local agentpos = vector.Vec3(point)
+		if corridor_exit(agentpos, fact.path) then
+			self:_rejoin(fact, agentpos, sig)
+			return true
+		end
 	end
 	return false
 end

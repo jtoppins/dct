@@ -159,6 +159,8 @@ function Agent:__init(name, owner, debug)
 	}
 	self._setup     = false
 	self._factcntr  = 1
+	self._factgen   = 0
+	self._threatgen = 0
 	self._ws        = WS.createAll()
 	self._spawned   = false
 	self._plan      = nil
@@ -431,6 +433,93 @@ end
 -- persisted.
 function Agent:setDescKey(key, val)
 	self.desc[key] = val
+end
+
+--- Is the fact a THREAT obstacle the threat signature fingerprints?
+local function is_threat_fact(fact)
+	return fact ~= nil and fact.type == Fact.TYPES.THREAT
+end
+
+--- Add or overwrite a fact in the Agent's memory, bumping the
+--- fact-store generation counters synchronously with the write:
+--- every write advances the fact-store counter, and a write of (or
+--- over) a THREAT fact advances the threat counter too. Sensors
+--- cache derived views - the threat signature, the sorted candidate
+--- list - against these counters and rebuild only on a bump, so an
+--- external writer invalidates the cache on the very next read.
+-- @param key [any] value, if nil a key is generated
+-- @param fact [table] the fact object to store
+-- @return [any] the key where the fact was stored
+function Agent:setFact(key, fact)
+	local prev
+	if key ~= nil then
+		prev = self._memory[key]
+	end
+	local stored = Memory.setFact(self, key, fact)
+
+	self._factgen = self._factgen + 1
+	if is_threat_fact(fact) or is_threat_fact(prev) then
+		self._threatgen = self._threatgen + 1
+	end
+	return stored
+end
+
+--- Deletes all facts where test returns true, bumping the
+--- fact-store generation counters when anything was deleted: a
+--- THREAT fact among the deletions bumps the threat counter as
+--- surely as a write - a deleted obstacle changes the signature.
+-- @param test a test function of the form, `bool test(fact, key)`,
+--   where a true result causes the fact to be deleted
+-- @return table of deleted facts
+function Agent:deleteFacts(test)
+	local deleted = Memory.deleteFacts(self, test)
+
+	if next(deleted) ~= nil then
+		self._factgen = self._factgen + 1
+		for _, fact in pairs(deleted) do
+			if is_threat_fact(fact) then
+				self._threatgen = self._threatgen + 1
+			end
+		end
+	end
+	return deleted
+end
+
+--- Delete all facts in memory, advancing the fact-store generation
+--- counter and - when any threat was present - the threat counter.
+function Agent:deleteAllFacts()
+	local hadthreat = false
+	for _, fact in pairs(self._memory) do
+		if is_threat_fact(fact) then
+			hadthreat = true
+			break
+		end
+	end
+	Memory.deleteAllFacts(self)
+
+	self._factgen = self._factgen + 1
+	if hadthreat then
+		self._threatgen = self._threatgen + 1
+	end
+end
+
+--- The fact-store generation counter: advances on every fact write
+-- and deletion, whatever the fact type. Cached derivations that
+-- must re-run on any memory change - the FlightPath sensor's
+-- candidate list - key on this value.
+-- @return number the current fact-store generation
+function Agent:getFactGen()
+	return self._factgen
+end
+
+--- The threat generation counter: advances only on THREAT-type
+-- fact writes and deletions, so a non-threat write (a fuel
+-- refresh) never rebuilds the threat signature. Cached derivations
+-- over the threat set - the FlightPath sensor's signature string -
+-- key on this value.
+-- @return number the current threat generation
+function Agent:getThreatGen()
+	return self._threatgen
 end
 
 --- Is the Agent considered dead yet?
