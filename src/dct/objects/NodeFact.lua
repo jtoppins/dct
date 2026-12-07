@@ -3,7 +3,6 @@
 local class = require("dcsext.class")
 local check = require("dcsext.check")
 local Fact  = require("dct.interfaces.Fact")
-local Attribute = require("dct.objects.Attribute")
 
 --- Represents a point/area in the world the agent knows about. Optionally
 -- can have a path to the node.
@@ -17,9 +16,9 @@ NodeFact.TYPES = {
 --- Constructor.
 function NodeFact:__init(node, importance, ntype, path)
 	Fact.__init(self, Fact.TYPES.NODE)
-	self.object  = Attribute(node, importance)
-	self.objtype = Attribute(check.tblkey(ntype, NodeFact.TYPES,
-				 "NodeFact.TYPES"))
+	self:setObject(node, Fact.OBJKIND.NODE, importance)
+	self:setObjType(check.tblkey(ntype, NodeFact.TYPES,
+				     "NodeFact.TYPES"))
 	self.path    = path
 	self.TYPES   = nil
 end

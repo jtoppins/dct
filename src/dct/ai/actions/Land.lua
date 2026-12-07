@@ -53,7 +53,7 @@ function Land:calcInRange()
 		self.inrange_dist = FIVENM
 	else
 		local alt = self.agent:getPoint().y -
-			    self.destination.position.y
+			    self.destination:getPosition().y
 		self.inrange_dist = ((alt / 305) * 2908) + FIVENM
 	end
 end
@@ -68,7 +68,7 @@ function Land:wptStart(route, dist)
 	end
 
 	local pos2d   = vector.Vec2(self.agent:getPoint())
-	local abpos2d = vector.Vec2(self.destination.position)
+	local abpos2d = vector.Vec2(self.destination:getPosition())
 	local unitvec = vector.unitvec(abpos2d - pos2d)
 	local p2d     = pos2d + (2000 * unitvec)
 	-- Vec3 has no two-argument height constructor; build from the
@@ -93,9 +93,9 @@ function Land:wptTerminal(route, dist)
 	end
 
 	local pos2d   = vector.Vec2(self.agent:getPoint())
-	local abpos2d = vector.Vec2(self.destination.position)
+	local abpos2d = vector.Vec2(self.destination:getPosition())
 	local unitvec = vector.unitvec(pos2d - abpos2d)
-	local point = vector.Vec3(self.destination.position) +
+	local point = vector.Vec3(self.destination:getPosition()) +
 		      vector.Vec3.new(FIVENM * unitvec.x, self.patternalt,
 				      FIVENM * unitvec.y)
 	local wpt = Waypoint(point,
@@ -124,7 +124,7 @@ function Land:setRoute()
 	local route = Route(true)
 	local distFromDest = vector.distance(
 		vector.Vec3(self.agent:getPoint()),
-		vector.Vec3(self.destination.position))
+		vector.Vec3(self.destination:getPosition()))
 
 	self:wptStart(route, distFromDest)
 	self:wptTerminal(route, distFromDest)
@@ -176,7 +176,7 @@ end
 function Land:isComplete()
 	if self.inrange == false then
 		local dist = vector.distance(
-			vector.Vec3(self.destination.position),
+			vector.Vec3(self.destination:getPosition()),
 			vector.Vec3(self.agent:getPoint()))
 		self.inrange = (dist <= self.inrange_dist)
 		return Action.Result.CONTINUE

@@ -159,12 +159,13 @@ function Flyto:canReach(goal, fact)
 	end
 
 	local burn, fuelMassMax = utils.fuel_route_burn(self.agent,
-							pos, fact.position)
+							pos,
+							fact:getPosition())
 	if burn == nil then
 		return false
 	end
 
-	local reserve = self:reserveFor(goal, fact.position, fuelMassMax)
+	local reserve = self:reserveFor(goal, fact.position.value, fuelMassMax)
 	if reserve == nil then
 		return false
 	end
@@ -185,7 +186,7 @@ function Flyto:checkProceduralPreconditions(goal)
 	end
 
 	local fact = self:resolveFact(goal)
-	if fact == nil or fact.position == nil then
+	if fact == nil or fact:getPosition() == nil then
 		return false
 	end
 
@@ -202,7 +203,7 @@ function Flyto:enter()
 	local goal = self.agent:getPlan():getGoal():WS()
 
 	local fact = self:resolveFact(goal)
-	if fact == nil or fact.position == nil then
+	if fact == nil or fact:getPosition() == nil then
 		self.complete = Action.Result.FAIL
 		return
 	end
@@ -212,7 +213,7 @@ function Flyto:enter()
 		return
 	end
 
-	local wpt = Waypoint(fact.position,
+	local wpt = Waypoint(fact:getPosition(),
 			     Waypoint.wpType.TURNING_POINT,
 			     Waypoint.wpAction.TURNING_POINT,
 			     self.agent:getDescKey("cruisespeed"),

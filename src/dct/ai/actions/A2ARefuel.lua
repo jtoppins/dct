@@ -31,14 +31,19 @@ local JOINUP_DIST = 9300 -- 5NM in meters
 
 --- Command the post-refuel formation hold on the stashed tanker;
 -- fires once, on the SUCCESS transition of isComplete(). A tanker
--- that has left the world (or was never stashed) is skipped and
--- the action still succeeds.
+-- that has left the world, or whose fact left memory, is skipped and
+-- the action still succeeds: the group resolves through the stashed
+-- fact's object name.
 -- @param action this action instance
 local function hold_on_tanker(action)
 	if action._tanker == nil then
 		return
 	end
-	local grp = Group.getByName(action._tanker)
+	local fact = action.agent:getFact(action._tanker)
+	if fact == nil then
+		return
+	end
+	local grp = fact:getObject()
 	if grp == nil then
 		return
 	end
@@ -64,7 +69,7 @@ local function command_refuel(action)
 	end
 
 	local fact = action.agent:getFact(action._tanker)
-	if fact == nil or fact.position == nil then
+	if fact == nil or fact:getPosition() == nil then
 		action.complete = Action.Result.FAIL
 		return
 	end
@@ -109,19 +114,21 @@ end
 --- Check the goal's tanker is still usable: its character fact
 -- must exist in memory with a position and the tanker group must
 -- still have a live airborne unit (plan-time freshness re-check).
+-- The goal's ATTARGET value is the fact's memory name; the DCS
+-- group resolves through the fact's object name.
 -- Giveable-fuel freshness is FindTanker's 600 s responsibility
 -- and is deliberately not re-read here.
 -- @param goal the goal world state being planned for
 -- @return true when the tanker fact and a live airborne tanker
 --   group both exist
 function A2ARefuel:checkProceduralPreconditions(goal)
-	local name = goal:get(WS.ID.ATTARGET).value
-	local fact = self.agent:getFact(name)
-	if fact == nil or fact.position == nil then
+	local key = goal:get(WS.ID.ATTARGET).value
+	local fact = self.agent:getFact(key)
+	if fact == nil or fact:getPosition() == nil then
 		return false
 	end
 
-	local grp = Group.getByName(name)
+	local grp = fact:getObject()
 	if grp == nil then
 		return false
 	end
@@ -146,17 +153,17 @@ function A2ARefuel:enter()
 	self.complete = Action.Result.CONTINUE
 	self._taskcmd = false
 	local plan = self.agent:getPlan()
-	local name = plan:getGoal():WS():get(WS.ID.ATTARGET).value
+	local key = plan:getGoal():WS():get(WS.ID.ATTARGET).value
 
-	local fact = self.agent:getFact(name)
-	if fact == nil or fact.position == nil then
+	local fact = self.agent:getFact(key)
+	if fact == nil or fact:getPosition() == nil then
 		self._tanker = nil
 		self._tgtpos = nil
 		self.complete = Action.Result.FAIL
 		return
 	end
-	self._tanker = name
-	self._tgtpos = vector.Vec3(fact.position)
+	self._tanker = key
+	self._tgtpos = vector.Vec3(fact:getPosition())
 end
 
 --- Tracks when the action is complete. The fuel fact is checked

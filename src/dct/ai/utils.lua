@@ -115,7 +115,7 @@ function utils.fuel_bingo(agent, curpos)
 	if home == nil or home.position == nil then
 		return nil
 	end
-	local dist = vector.distance(p, home.position)
+	local dist = vector.distance(p, home:getPosition())
 	local bingomass = reservemass +
 			  ((0.8 * acdesc.Kmax) * (dist / cruisespeed))
 	return bingomass / acdesc.fuelMassMax
@@ -177,7 +177,7 @@ function utils.build_homebase_fact(airbase, priority)
 	local ab = Airbase.getByName(airbase)
 	local fact = NodeFact(airbase, priority,
 			      NodeFact.TYPES.HOMEBASE)
-	fact.position = vector.Vec3(ab:getPoint())
+	fact:setPosition(vector.Vec3(ab:getPoint()))
 	return fact
 end
 
@@ -193,9 +193,10 @@ end
 -- @return the built tanker CharacterFact
 function utils.build_tanker_fact(unit, owner, importance)
 	local fact = CharacterFact(unit:getGroup():getName(),
+				   Fact.OBJKIND.GROUP,
 				   importance, unit:getTypeName())
-	fact.position = vector.Vec3(unit:getPoint())
-	fact.owner = owner
+	fact:setPosition(vector.Vec3(unit:getPoint()))
+	fact:setOwner(owner)
 	return fact
 end
 

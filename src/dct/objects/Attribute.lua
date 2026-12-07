@@ -13,9 +13,15 @@ end
 
 --- Constructor.
 function Attribute:__init(value, confidence)
-	self.value = value or 0
+	self.value = value == nil and 0 or value
+	local c = confidence
+	if c == nil then c = 1 else c = tonumber(c) end
 	self.confidence = dcsext.math.clamp(
-				dcsext.check.number(confidence or 1), 0, 1)
+				dcsext.check.number(c), 0, 1)
+end
+
+function Attribute:get()
+	return self.value, self.confidence
 end
 
 return Attribute

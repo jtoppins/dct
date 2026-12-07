@@ -124,6 +124,13 @@ end
 local Agent = require("dct.ai.Agent")
 local WS    = require("dct.ai.WorldState")
 
+-- the memory name a default-kind CharacterFact composes
+-- (`kind .. "." .. name`); pinned literally so a change to the
+-- getKey composition fails here
+local function agentkey(name)
+	return "Group." .. name
+end
+
 describe("dct.event", function()
 	it("bases DCT event ids past the DCS event space", function()
 		local base = math.ceil((world.event.S_EVENT_MAX + 2000) /
@@ -179,7 +186,8 @@ describe("dct.objects.CharacterFact", function()
 		local Attribute = require("dct.objects.Attribute")
 		local CharacterFact = require("dct.objects.CharacterFact")
 
-		local fact = CharacterFact("tanker-1", 0.8, "KC-135")
+		local fact = CharacterFact("tanker-1", Fact.OBJKIND.AGENT,
+					   0.8, "KC-135")
 
 		assert.is_true(fact:isa(Fact))
 		assert.is_true(fact:isa(CharacterFact))
@@ -189,20 +197,34 @@ describe("dct.objects.CharacterFact", function()
 		assert.is_equal(0.8, fact.object.confidence)
 		assert.is_true(fact.objtype:isa(Attribute))
 		assert.is_equal("KC-135", fact.objtype.value)
+		-- the fact owns its memory name: the default kind
+		-- is what FindTanker's three-arg sites compose
+		assert.is_equal(Fact.OBJKIND.AGENT, fact.objkind)
+		assert.is_equal("Agent.tanker-1", fact:getKey())
+		assert.is_equal("Agent.tanker-1 (KC-135)",
+				tostring(fact))
+		-- an explicit kind flows into the name and the
+		-- string rendering
+		local typed = CharacterFact("bandit", Fact.OBJKIND.UNIT,
+					    1, "F-16")
+		assert.is_equal("Unit.bandit", typed:getKey())
+		assert.is_equal("Unit.bandit (F-16)",
+				tostring(typed))
 		-- position/owner are set at build time, never at
 		-- construction (mirrors build_homebase_fact)
-		assert.is_nil(fact.position)
-		assert.is_nil(fact.owner)
+		assert.is_nil(fact:getPosition())
+		assert.is_nil(fact:getOwner())
 	end)
 
 	it("validates its constructor arguments", function()
+		local Fact = require("dct.interfaces.Fact")
 		local CharacterFact = require("dct.objects.CharacterFact")
 
 		assert.has_error(function()
-			CharacterFact(nil, 0.8, "KC-135")
+			CharacterFact(nil, Fact.OBJKIND.UNIT, 0.8, "KC-135")
 		end)
 		assert.has_error(function()
-			CharacterFact("tanker-1", 0.8, nil)
+			CharacterFact("tanker-1", nil, 0.8)
 		end)
 	end)
 end)
@@ -265,7 +287,7 @@ describe("dct.ai.utils", function()
 	local function mkhomebase(name, confidence, x, y, z)
 		local fact = NodeFact(name, confidence,
 				      NodeFact.TYPES.HOMEBASE)
-		fact.position = vector.Vec3.new(x or 0, y or 0, z or 0)
+		fact:setPosition(vector.Vec3.new(x or 0, y or 0, z or 0))
 		return fact
 	end
 
@@ -314,7 +336,7 @@ describe("dct.ai.utils", function()
 				fact.objtype.value)
 		assert.is_equal(0.75, fact.object.confidence)
 		assert.are_same(vector.Vec3.new(100, 50, 200),
-				fact.position)
+				fact:getPosition())
 		Airbase.getByName = old
 	end)
 
@@ -451,8 +473,8 @@ describe("dct.ai.utils", function()
 		assert.is_equal("KC-135", fact.objtype.value)
 		assert.is_equal(0.9, fact.object.confidence)
 		assert.are_same(vector.Vec3.new(100, 2000, 30000),
-				fact.position)
-		assert.is_equal(2, fact.owner)
+				fact:getPosition())
+		assert.is_equal(2, fact:getOwner())
 	end)
 end)
 
@@ -1185,7 +1207,7 @@ describe("dct.ai.sensors.FindTanker", function()
 
 		-- setup runs no composition: the cadence timer starts
 		-- un-armed, so no discovery has run yet
-		assert.is_nil(agent:getFact("tanker-1"))
+		assert.is_nil(agent:getFact(agentkey("tanker-1")))
 		assert.is_nil(refuelgoal(agent))
 
 		-- the un-armed timer is due immediately: the first
@@ -1193,7 +1215,7 @@ describe("dct.ai.sensors.FindTanker", function()
 		-- and arms the timer at its end
 		dcsem.setTime(100)
 		assert.is_true(agent._sensors[1]:update())
-		assert.is_not_nil(agent:getFact("tanker-1"))
+		assert.is_not_nil(agent:getFact(agentkey("tanker-1")))
 		assert.is_not_nil(refuelgoal(agent))
 
 		-- armed at t=100: between expiries the update is a
@@ -1239,15 +1261,16 @@ describe("dct.ai.sensors.FindTanker", function()
 		assert.is_equal(coalition.service.TANKER,
 				servicecalls[1][2])
 
-		-- one character fact keyed by the tanker agent name;
-		-- the first unit of the group supplies the position
-		local fact = agent:getFact("tanker-near")
+		-- one character fact keyed by the fact's own memory
+		-- name; the first unit of the group supplies the
+		-- position
+		local fact = agent:getFact(agentkey("tanker-near"))
 		assert.is_not_nil(fact)
 		assert.is_equal("tanker-near", fact.object.value)
 		assert.is_equal("KC-135", fact.objtype.value)
 		assert.are_same(vector.Vec3.new(0, 5000, 10000),
-				fact.position)
-		assert.is_nil(agent:getFact("tanker-far"))
+				fact:getPosition())
+		assert.is_nil(agent:getFact(agentkey("tanker-far")))
 
 		-- exactly one A2ARefuel goal, targeting the near
 		-- tanker
@@ -1258,7 +1281,7 @@ describe("dct.ai.sensors.FindTanker", function()
 			end
 		end
 		assert.is_equal(1, #goals)
-		assert.is_equal("tanker-near",
+		assert.is_equal(agentkey("tanker-near"),
 			goals[1]:WS():get(WS.ID.ATTARGET).value)
 	end)
 
@@ -1282,10 +1305,10 @@ describe("dct.ai.sensors.FindTanker", function()
 		dcsem.setTime(0)
 		local agent = mkrefuelreceiver()
 
-		assert.is_nil(agent:getFact("tanker-dry"))
-		assert.is_nil(agent:getFact("tanker-ground"))
-		assert.is_nil(agent:getFact("tanker-dead"))
-		assert.is_nil(agent:getFact("tanker-player"))
+		assert.is_nil(agent:getFact(agentkey("tanker-dry")))
+		assert.is_nil(agent:getFact(agentkey("tanker-ground")))
+		assert.is_nil(agent:getFact(agentkey("tanker-dead")))
+		assert.is_nil(agent:getFact(agentkey("tanker-player")))
 		assert.is_nil(refuelgoal(agent))
 	end)
 
@@ -1300,7 +1323,7 @@ describe("dct.ai.sensors.FindTanker", function()
 		dcsem.setTime(0)
 		local agent = mkrefuelreceiver()
 
-		assert.is_not_nil(agent:getFact("tanker-1"))
+		assert.is_not_nil(agent:getFact(agentkey("tanker-1")))
 		assert.is_not_nil(refuelgoal(agent))
 	end)
 
@@ -1313,7 +1336,7 @@ describe("dct.ai.sensors.FindTanker", function()
 
 		dcsem.setTime(0)
 		local agent = mkrefuelreceiver()
-		local fact = agent:getFact("tanker-1")
+		local fact = agent:getFact(agentkey("tanker-1"))
 		local goal = refuelgoal(agent)
 		assert.is_not_nil(fact)
 		assert.is_not_nil(goal)
@@ -1325,9 +1348,9 @@ describe("dct.ai.sensors.FindTanker", function()
 		dcsem.setTime(600)
 		assert.is_true(agent._sensors[1]:update())
 
-		assert.is_equal(fact, agent:getFact("tanker-1"))
+		assert.is_equal(fact, agent:getFact(agentkey("tanker-1")))
 		assert.are_same(vector.Vec3.new(0, 0, 60000),
-				fact.position)
+				fact:getPosition())
 		assert.is_equal(goal, refuelgoal(agent))
 	end)
 
@@ -1343,7 +1366,7 @@ describe("dct.ai.sensors.FindTanker", function()
 		dcsem.setTime(0)
 		local agent = mkrefuelreceiver()
 		local goal = refuelgoal(agent)
-		assert.is_equal("tanker-1",
+		assert.is_equal(agentkey("tanker-1"),
 			goal:WS():get(WS.ID.ATTARGET).value)
 
 		-- a marginally closer usable tanker appears: the pin
@@ -1358,7 +1381,7 @@ describe("dct.ai.sensors.FindTanker", function()
 		agent._sensors[1]:update()
 
 		assert.is_equal(goal, refuelgoal(agent))
-		assert.is_nil(agent:getFact("tanker-closer"))
+		assert.is_nil(agent:getFact(agentkey("tanker-closer")))
 	end)
 
 	it("reselects when the pinned tanker dries up", function()
@@ -1373,7 +1396,7 @@ describe("dct.ai.sensors.FindTanker", function()
 
 		dcsem.setTime(0)
 		local agent = mkrefuelreceiver()
-		assert.is_equal("tanker-near",
+		assert.is_equal(agentkey("tanker-near"),
 			refuelgoal(agent):WS():get(WS.ID.ATTARGET).value)
 
 		-- the pinned tanker goes dry: reselect the far
@@ -1383,9 +1406,9 @@ describe("dct.ai.sensors.FindTanker", function()
 		dcsem.setTime(600)
 		agent._sensors[1]:update()
 
-		assert.is_nil(agent:getFact("tanker-near"))
-		assert.is_not_nil(agent:getFact("tanker-far"))
-		assert.is_equal("tanker-far",
+		assert.is_nil(agent:getFact(agentkey("tanker-near")))
+		assert.is_not_nil(agent:getFact(agentkey("tanker-far")))
+		assert.is_equal(agentkey("tanker-far"),
 			refuelgoal(agent):WS():get(WS.ID.ATTARGET).value)
 	end)
 
@@ -1402,7 +1425,7 @@ describe("dct.ai.sensors.FindTanker", function()
 
 		dcsem.setTime(0)
 		local agent = mkrefuelreceiver()
-		assert.is_equal("tanker-near",
+		assert.is_equal(agentkey("tanker-near"),
 			refuelgoal(agent):WS():get(WS.ID.ATTARGET).value)
 
 		-- the pinned tanker lands: no longer usable
@@ -1410,8 +1433,8 @@ describe("dct.ai.sensors.FindTanker", function()
 		dcsem.setTime(600)
 		agent._sensors[1]:update()
 
-		assert.is_nil(agent:getFact("tanker-near"))
-		assert.is_equal("tanker-far",
+		assert.is_nil(agent:getFact(agentkey("tanker-near")))
+		assert.is_equal(agentkey("tanker-far"),
 			refuelgoal(agent):WS():get(WS.ID.ATTARGET).value)
 	end)
 
@@ -1425,14 +1448,14 @@ describe("dct.ai.sensors.FindTanker", function()
 
 		dcsem.setTime(0)
 		local agent = mkrefuelreceiver()
-		assert.is_not_nil(agent:getFact("tanker-1"))
+		assert.is_not_nil(agent:getFact(agentkey("tanker-1")))
 		assert.is_not_nil(refuelgoal(agent))
 
 		providers = {}
 		dcsem.setTime(600)
 		agent._sensors[1]:update()
 
-		assert.is_nil(agent:getFact("tanker-1"))
+		assert.is_nil(agent:getFact(agentkey("tanker-1")))
 		assert.is_nil(refuelgoal(agent))
 	end)
 
@@ -1743,7 +1766,7 @@ describe("dct.ai.actions aircraft", function()
 			-- is in-range immediately
 			local dest = NodeFact("Kobuleti", 1,
 					      NodeFact.TYPES.HOMEBASE)
-			dest.position = vector.Vec3.new(0, 0, 15000)
+			dest:setPosition(vector.Vec3.new(0, 0, 15000))
 			agent:setDescKey("destination", dest)
 
 			local land = Land(agent)
@@ -1797,7 +1820,7 @@ describe("dct.ai.actions aircraft", function()
 
 			local dest = NodeFact("Kobuleti", 1,
 					      NodeFact.TYPES.HOMEBASE)
-			dest.position = vector.Vec3.new(0, 0, 15000)
+			dest:setPosition(vector.Vec3.new(0, 0, 15000))
 			agent:setDescKey("destination", dest)
 
 			local land = Land(agent)
@@ -1854,7 +1877,7 @@ describe("dct.ai.actions aircraft", function()
 
 			local fact = NodeFact("Kobuleti", 1,
 					      NodeFact.TYPES.HOMEBASE)
-			fact.position = vector.Vec3.new(0, 0, 15000)
+			fact:setPosition(vector.Vec3.new(0, 0, 15000))
 			agent:setFact(nil, fact)
 			assert.is_true(g:checkProceduralPreconditions(
 				goal:WS()))
@@ -1877,7 +1900,7 @@ describe("dct.ai.actions aircraft", function()
 				mkunit("u1", { inair = true, }), })
 			local fact = NodeFact("Kobuleti", 1,
 					      NodeFact.TYPES.HOMEBASE)
-			fact.position = vector.Vec3.new(100, 500, 15000)
+			fact:setPosition(vector.Vec3.new(100, 500, 15000))
 			agent:setFact(nil, fact)
 
 			local goal = mkgoal(NodeFact.TYPES.HOMEBASE)
@@ -1921,11 +1944,11 @@ describe("dct.ai.actions aircraft", function()
 			local agent = mkflyingagent({
 				mkunit("u1", { inair = true, }), })
 			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
-			hb.position = vector.Vec3.new(0, 0, 100000)
+			hb:setPosition(vector.Vec3.new(0, 0, 100000))
 			agent:setFact(nil, hb)
 			local fact = NodeFact("tanker-1", 1,
 					      NodeFact.TYPES.INVALID)
-			fact.position = vector.Vec3.new(0, 5000, 20000)
+			fact:setPosition(vector.Vec3.new(0, 5000, 20000))
 			local goal = Goal(goap.WorldState({
 				goap.Property(WS.ID.ATNODE, fact),
 			}))
@@ -1953,11 +1976,11 @@ describe("dct.ai.actions aircraft", function()
 			local agent = mkflyingagent({
 				mkunit("u1", { inair = true, }), })
 			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
-			hb.position = vector.Vec3.new(0, 0, 100000)
+			hb:setPosition(vector.Vec3.new(0, 0, 100000))
 			agent:setFact(nil, hb)
 			local fact = NodeFact("tanker-1", 1,
 					      NodeFact.TYPES.INVALID)
-			fact.position = vector.Vec3.new(100, 5000, 20000)
+			fact:setPosition(vector.Vec3.new(100, 5000, 20000))
 			agent:setFact(nil, fact)
 
 			local goal = Goal(goap.WorldState({
@@ -1988,7 +2011,7 @@ describe("dct.ai.actions aircraft", function()
 				mkunit("u1", { inair = true, }), })
 			local fact = NodeFact("tanker-1", 1,
 					      NodeFact.TYPES.INVALID)
-			fact.position = vector.Vec3.new(0, 5000, 20000)
+			fact:setPosition(vector.Vec3.new(0, 5000, 20000))
 			local goal = Goal(goap.WorldState({
 				goap.Property(WS.ID.ATNODE, fact),
 			}))
@@ -2009,10 +2032,10 @@ describe("dct.ai.actions aircraft", function()
 			local agent = mkflyingagent({
 				mkunit("u1", { inair = true, }), })
 			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
-			hb.position = vector.Vec3.new(0, 0, 100000)
+			hb:setPosition(vector.Vec3.new(0, 0, 100000))
 			agent:setFact(nil, hb)
-			local fact = CharacterFact("tanker-1", 1, "KC-135")
-			fact.position = vector.Vec3.new(0, 5000, 20000)
+			local fact = CharacterFact("tanker-1", Fact.OBJKIND.GROUP, 1, "KC-135")
+			fact:setPosition(vector.Vec3.new(0, 5000, 20000))
 			local goal = Goal(goap.WorldState({
 				goap.Property(WS.ID.ATTARGET, "tanker-1"),
 			}))
@@ -2026,7 +2049,8 @@ describe("dct.ai.actions aircraft", function()
 				goal:WS()))
 
 			-- facts without a position do not count
-			local nopos = CharacterFact("tanker-2", 1,
+			local nopos = CharacterFact("tanker-2",
+						     Fact.OBJKIND.AGENT, 1,
 						     "KC-135")
 			local goal2 = Goal(goap.WorldState({
 				goap.Property(WS.ID.ATTARGET, "tanker-2"),
@@ -2040,10 +2064,10 @@ describe("dct.ai.actions aircraft", function()
 			local agent = mkflyingagent({
 				mkunit("u1", { inair = true, }), })
 			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
-			hb.position = vector.Vec3.new(0, 0, 100000)
+			hb:setPosition(vector.Vec3.new(0, 0, 100000))
 			agent:setFact(nil, hb)
-			local fact = CharacterFact("tanker-1", 1, "KC-135")
-			fact.position = vector.Vec3.new(100, 5000, 20000)
+			local fact = CharacterFact("tanker-1", Fact.OBJKIND.GROUP, 1, "KC-135")
+			fact:setPosition(vector.Vec3.new(100, 5000, 20000))
 			agent:setFact("tanker-1", fact)
 
 			local goal = Goal(goap.WorldState({
@@ -2115,8 +2139,8 @@ describe("dct.ai.actions aircraft", function()
 
 		it("checks the goal's tanker procedurally", function()
 			local agent = mksimpleagent()
-			local fact = CharacterFact("tanker-1", 1, "KC-135")
-			fact.position = vector.Vec3.new(0, 5000, 20000)
+			local fact = CharacterFact("tanker-1", Fact.OBJKIND.GROUP, 1, "KC-135")
+			fact:setPosition(vector.Vec3.new(0, 5000, 20000))
 			local goal = Goal(goap.WorldState({
 				goap.Property(WS.ID.ATTARGET, "tanker-1"),
 			}))
@@ -2159,8 +2183,8 @@ describe("dct.ai.actions aircraft", function()
 				return { x = 0, y = 5000, z = z, }
 			end
 			local agent = mksimpleagent(nil, { recv, })
-			local fact = CharacterFact("tanker-1", 1, "KC-135")
-			fact.position = vector.Vec3.new(0, 5000, 20000)
+			local fact = CharacterFact("tanker-1", Fact.OBJKIND.GROUP, 1, "KC-135")
+			fact:setPosition(vector.Vec3.new(0, 5000, 20000))
 			agent:setFact("tanker-1", fact)
 			local tgrp = mkgroup("tanker-1", 2, {
 				mkunit("t1", { inair = true, }),
@@ -2237,8 +2261,8 @@ describe("dct.ai.actions aircraft", function()
 			end
 			local agent = mksimpleagent(nil, { recv, })
 			agent:setDescKey("refuelpct", 0.85)
-			local fact = CharacterFact("tanker-1", 1, "KC-135")
-			fact.position = vector.Vec3.new(0, 5000, 20000)
+			local fact = CharacterFact("tanker-1", Fact.OBJKIND.GROUP, 1, "KC-135")
+			fact:setPosition(vector.Vec3.new(0, 5000, 20000))
 			agent:setFact("tanker-1", fact)
 			local tgrp = mkgroup("tanker-1", 2, {
 				mkunit("t1", { inair = true, }),
@@ -2299,8 +2323,8 @@ describe("dct.ai.actions aircraft", function()
 			end
 			local agent = mksimpleagent(nil, { recv, })
 			agent:setDescKey("refuelpct", 0.85)
-			local fact = CharacterFact("tanker-1", 1, "KC-135")
-			fact.position = vector.Vec3.new(0, 5000, 20000)
+			local fact = CharacterFact("tanker-1", Fact.OBJKIND.GROUP, 1, "KC-135")
+			fact:setPosition(vector.Vec3.new(0, 5000, 20000))
 			agent:setFact("tanker-1", fact)
 			local tgrp = mkgroup("tanker-1", 2, {
 				mkunit("t1", { inair = true, }),
@@ -2336,8 +2360,8 @@ describe("dct.ai.actions aircraft", function()
 		function()
 			local recv = mkunit("r1", { inair = true, })
 			local agent = mksimpleagent(nil, { recv, })
-			local fact = CharacterFact("tanker-1", 1, "KC-135")
-			fact.position = vector.Vec3.new(0, 5000, 20000)
+			local fact = CharacterFact("tanker-1", Fact.OBJKIND.GROUP, 1, "KC-135")
+			fact:setPosition(vector.Vec3.new(0, 5000, 20000))
 			agent:setFact("tanker-1", fact)
 
 			local goal = Goal(goap.WorldState({
@@ -2374,7 +2398,7 @@ describe("dct.ai.actions aircraft", function()
 		local function mkhomebase(z)
 			local fact = NodeFact("Kobuleti", 1,
 					      NodeFact.TYPES.HOMEBASE)
-			fact.position = vector.Vec3.new(0, 0, z)
+			fact:setPosition(vector.Vec3.new(0, 0, z))
 			return fact
 		end
 
@@ -2509,7 +2533,7 @@ describe("dct.ai.actions aircraft", function()
 			-- return reserve computed from the destination
 			-- would be large, making the mission infeasible
 			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
-			hb.position = vector.Vec3.new(0, 0, 100000)
+			hb:setPosition(vector.Vec3.new(0, 0, 100000))
 			agent:setFact(nil, hb)
 			local fact = mkhomebase(0) -- dest at origin
 			agent:setFact(nil, fact)
@@ -2528,10 +2552,10 @@ describe("dct.ai.actions aircraft", function()
 			local agent = mkflyingagent({
 				mkunit("u1", { inair = true, }), }, 0.1)
 			local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
-			hb.position = vector.Vec3.new(0, 0, 100000)
+			hb:setPosition(vector.Vec3.new(0, 0, 100000))
 			agent:setFact(nil, hb)
-			local fact = CharacterFact("tanker-1", 1, "KC-135")
-			fact.position = vector.Vec3.new(0, 0, 10000)
+			local fact = CharacterFact("tanker-1", Fact.OBJKIND.GROUP, 1, "KC-135")
+			fact:setPosition(vector.Vec3.new(0, 0, 10000))
 			agent:setFact("tanker-1", fact)
 			local goal = Goal(goap.WorldState({
 				goap.Property(WS.ID.ATTARGET, "tanker-1"),
@@ -2542,7 +2566,7 @@ describe("dct.ai.actions aircraft", function()
 			local g = FlytoTarget(agent)
 			local burn, massmax = utils.fuel_route_burn(
 				agent, { x = 0, y = 0, z = 0, },
-				fact.position)
+				fact:getPosition())
 			local reserve = agent:getDescKey("reservefuel")
 
 			-- exactly fuel = burn + reserve: reachable
@@ -2572,7 +2596,7 @@ describe("dct.ai.actions aircraft", function()
 			local g = FlytoNodeType(agent)
 			local burn, massmax = utils.fuel_route_burn(
 				agent, { x = 0, y = 0, z = 0, },
-				fact.position)
+				fact:getPosition())
 			local reserve = agent:getDescKey("reservefuel")
 
 			-- exactly fuel = burn + reserve: reachable
@@ -2598,7 +2622,7 @@ describe("dct.ai.actions aircraft", function()
 				mkunit("u1", { inair = true, }), }, 0.9)
 			local fact = NodeFact("tanker-1", 1,
 					      NodeFact.TYPES.INVALID)
-			fact.position = vector.Vec3.new(0, 0, 10000)
+			fact:setPosition(vector.Vec3.new(0, 0, 10000))
 			agent:setFact(nil, fact)
 			local goal = Goal(goap.WorldState({
 				goap.Property(WS.ID.ATNODE, fact),
@@ -3360,12 +3384,12 @@ describe("dct.systems.AgentTracker", function()
 		-- passes, so the next update window runs FindTanker's
 		-- composition - the tanker's 1700 kg giveable covers
 		-- the receiver's 1050 kg deficit, giving one character
-		-- fact keyed by the tanker name and one A2ARefuel goal
-		-- - and the one after it runs Planning's scoring pass
+		-- fact keyed by the fact's memory name and one A2ARefuel
+		-- goal - and the one after it runs Planning's scoring pass
 		agent:update()
 		agent:update()
 
-		assert.is_not_nil(agent:getFact("tanker-1"))
+		assert.is_not_nil(agent:getFact(agentkey("tanker-1")))
 		local refuel = nil
 		for _, goal in ipairs(agent:goals()) do
 			if goal:isa(dgoals.A2ARefuel) then

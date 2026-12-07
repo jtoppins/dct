@@ -4,16 +4,17 @@
 -- gates each for usability (live, airborne, agent-controlled, and able
 -- to cover the receiver's refuel deficit), and maintains a single
 -- sticky A2ARefuel goal against the selected tanker. The composition
--- publishes memory facts only - the tanker's Character fact keyed by
--- the tanker agent name, plus the A2ARefuel GoalFact - and never
--- writes world state. Cadence is 600 s because tankers do not
--- change often: the composition runs on the sensor's first update
--- pass (the arm-at-end contract leaves the cadence timer un-armed
--- until that pass ends) and again on each expiry, while update()
--- returns false between expiries as back-pressure. A still-usable
--- pinned tanker keeps its goal across expiries; only its
--- fact position is refreshed in place, so a marginally closer usable
--- tanker never causes mid-run plan churn. Discovery is
+-- publishes memory facts only - the tanker's Character fact keyed
+-- by the fact's own memory name (`getName`), plus the A2ARefuel
+-- GoalFact - and never writes world state. Cadence is 600 s
+-- because tankers do not change often: the composition runs on
+-- the sensor's first update pass (the arm-at-end contract leaves
+-- the cadence timer un-armed until that pass ends) and again on
+-- each expiry, while update() returns false between expiries as
+-- back-pressure. A still-usable pinned tanker keeps its goal across
+-- expiries; only its fact position is refreshed in place, so a
+-- marginally closer usable tanker never causes mid-run plan churn.
+-- Discovery is
 -- cadence-driven: a receiver whose first pass runs before its
 -- tanker's first Aircraft pass seeds GIVEABLEFUEL has no goal until
 -- the next 600 s expiry.
@@ -88,19 +89,24 @@ end
 -- Returns false when the pin must be reselected (no pin, tanker gone,
 -- or gate failed).
 local function try_refresh(self, units, deficit)
-	local name = self._pin
-	if name == nil then
+	local key = self._pin
+	if key == nil then
 		return false
 	end
 
+	local fact = self.agent:getFact(key)
+	if fact == nil then
+		return false
+	end
+	-- the DCS world keys off the raw group name the fact
+	-- describes; the pin itself is the composed memory name
+	local name = fact.object.value
 	local unit = units[name]
-	local fact = self.agent:getFact(name)
-	if unit == nil or fact == nil or
-		not is_usable(self, unit, name, deficit) then
+	if unit == nil or not is_usable(self, unit, name, deficit) then
 		return false
 	end
 
-	fact.position = vector.Vec3(unit:getPoint())
+	fact:setPosition(vector.Vec3(unit:getPoint()))
 	return true
 end
 
@@ -124,28 +130,28 @@ local function nearest(self, units, deficit)
 end
 
 --- Test whether a memory fact is the A2ARefuel goal fact composed
--- for the named tanker.
-local function is_pin_goal(fact, name)
+-- for the named tanker key.
+local function is_pin_goal(fact, key)
 	return fact.type == Fact.TYPES.GOAL and
 	       fact.goal ~= nil and fact.goal:isa(A2ARefuel) and
-	       fact.goal:WS():get(WS.ID.ATTARGET).value == name
+	       fact.goal:WS():get(WS.ID.ATTARGET).value == key
 end
 
 --- Retire the character fact and the A2ARefuel goal fact the sensor
--- previously composed for the named tanker; a nil name is a no-op.
--- The character fact is deleted by memory key, which assumes the
--- tanker agent name keys exactly this sensor's facts (CharacterFact
--- composition is tanker-exclusive today).
-local function retire(agent, name)
-	if name == nil then
+-- previously composed for the named tanker; a nil key is a no-op.
+-- The character fact is deleted by the pin, which is the composed
+-- memory name the sensor stored it under (CharacterFact composition
+-- is tanker-exclusive today).
+local function retire(agent, key)
+	if key == nil then
 		return
 	end
 
-	agent:deleteFacts(function(fact, key)
-		if key == name and fact.type == Fact.TYPES.CHARACTER then
+	agent:deleteFacts(function(fact, fkey)
+		if fkey == key and fact.type == Fact.TYPES.CHARACTER then
 			return true
 		end
-		return is_pin_goal(fact, name)
+		return is_pin_goal(fact, key)
 	end)
 end
 
@@ -153,10 +159,10 @@ end
 -- update pass and on each expiry: refresh the pinned tanker's fact
 -- position in place when it
 -- is still usable; otherwise retire the previous character fact and
--- goal fact and compose a character fact (keyed by the tanker agent
--- name) plus an A2ARefuel GoalFact for the nearest usable tanker.
--- With no usable tankers everything is retired and nothing is
--- composed.
+-- goal fact and compose a character fact (keyed by the fact's
+-- memory name) plus an A2ARefuel GoalFact carrying the same name as
+-- the nearest usable tanker. With no usable tankers everything is
+-- retired and nothing is composed.
 local function compose(self)
 	local agent = self.agent
 	local units = discover(agent)
@@ -169,15 +175,17 @@ local function compose(self)
 	retire(agent, self._pin)
 	self._pin = nil
 
-	local unit, name = nearest(self, units, deficit)
+	local unit = nearest(self, units, deficit)
 	if unit == nil then
 		return
 	end
 
-	agent:setFact(name,
-		utils.build_tanker_fact(unit, agent.owner, IMPORTANCE))
-	agent:setFact(nil, GoalFact(A2ARefuel(name)))
-	self._pin = name
+	local fact = utils.build_tanker_fact(unit, agent.owner,
+					    IMPORTANCE)
+	local key = fact:getKey()
+	agent:setFact(key, fact)
+	agent:setFact(nil, GoalFact(A2ARefuel(key)))
+	self._pin = key
 end
 
 local FindTanker = class("FindTanker", Sensor)
