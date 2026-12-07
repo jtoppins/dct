@@ -11,7 +11,12 @@
 --- Every metric prints min/avg where the plan takes passes, plus the
 --- 70-agent fleet projection (per-agent number x 70), so a run
 --- answers the 16 ms question directly; the numbers are compared
---- across runs in the plan's ledger.
+--- across runs in the plan's ledger. The sensor scenarios follow
+--- the arm-at-end contract: setup() is the construction-gated cost
+--- (no searches), the ramp metric times the birth-to-plannable ramp
+--- over the 21-candidate fixture (total and per-pass - the
+--- compose-cap verdict's input), and the steady and TTL scenarios
+--- warm the ramp before timing.
 
 require("dcsext")
 
@@ -265,7 +270,7 @@ end
 --- origin, the homebase NodeFact at (300000, 0, 0), and the 20
 --- Character destination candidates ON the clear z = 0 corridor
 --- between the benign-20 rows (the rows reach |z| = 3.2 km buffered,
---- so the axis has 3.2 km clearance: every setup search, forward
+--- so the axis has 3.2 km clearance: every ramp search, forward
 --- and return leg, is a clear-line floor search), with the rows
 --- seeded as ThreatFacts.
 local function mkbench_agent()
@@ -365,12 +370,22 @@ describe("dct.ai.pathfind route scenarios", function()
 	end)
 end)
 
+--- Drive update() passes until the sensor goes quiet: under the
+--- arm-at-end contract setup() paths nothing, so every sensor
+--- scenario warms the birth-to-plannable ramp before timing.
+local function warm(sensor)
+	local heavy = true
+	while heavy do
+		heavy = sensor:update()
+	end
+end
+
 describe("dct.ai.sensors.FlightPath bench", function()
 	before_each(function()
 		dcsem.setTime(0)
 	end)
 
-	it("setup(): paths every candidate synchronously", function()
+	it("setup(): construction-gated cost, no searches", function()
 		local agent = mkbench_agent()
 		local sensor = FlightPath(agent)
 
@@ -382,19 +397,53 @@ describe("dct.ai.sensors.FlightPath bench", function()
 		local cands = 0
 		for _, fact in agent:iterateFacts(is_candidate) do
 			cands = cands + 1
+			assert.is_nil(fact.path)
+		end
+		-- 1 homebase + 20 Character candidates: the threat
+		-- facts are obstacles, never candidates; the
+		-- arm-at-end contract pins setup to zero searches
+		assert.is_equal(21, cands)
+		assert.is_nil(sensor._lattice)
+		assert.is_nil(sensor._sig)
+		metric("sensor setup()", dt * 1000)
+	end)
+
+	it("birth-to-plannable ramp: 21 candidates, one per pass",
+	function()
+		local agent = mkbench_agent()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		-- the whole ramp timed: heavy passes until the first
+		-- light pass (which rides along in the window, sub-ms)
+		local t0 = os.clock()
+		local passes = 0
+		local heavy = true
+		while heavy do
+			heavy = sensor:update()
+			if heavy then
+				passes = passes + 1
+			end
+		end
+		local dt = os.clock() - t0
+
+		-- exactly N heavy passes for N candidates: 1 homebase
+		-- + 20 Characters, one search-serving candidate each
+		assert.is_equal(21, passes)
+		for _, fact in agent:iterateFacts(is_candidate) do
 			assert.is_not_nil(fact.path)
 			assert.is_true(fact.path.risk >= 0)
 		end
-		-- 1 homebase + 20 Character candidates: the threat
-		-- facts are obstacles, never candidates
-		assert.is_equal(21, cands)
-		metric("sensor setup()", dt * 1000)
+		metric("sensor ramp total", dt * 1000)
+		metric("sensor ramp per-pass", dt * 1000 / passes)
 	end)
 
 	it("steady update(): nothing stale, 50 passes", function()
 		local agent = mkbench_agent()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		-- the birth ramp warms the sensor before timing
+		warm(sensor)
 
 		local best, total = math.huge, 0
 		for _ = 1, PASSES do
@@ -414,6 +463,8 @@ describe("dct.ai.sensors.FlightPath bench", function()
 		local agent = mkbench_agent()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		-- the birth ramp warms the sensor before the expiry
+		warm(sensor)
 
 		dcsem.setTime(TTL + 1)
 		local t0 = os.clock()

@@ -9,8 +9,15 @@
 -- pre-seeded threat facts. A destination is plannable only when its
 -- `path` exists, so the sensor paths all candidates, not just the
 -- current goal's destination, and plan-time fuel reachability is
--- unconditionally path-based. Every threat ring is difficult
--- terrain in the geometry module - priced, never blocking - so a
+-- unconditionally path-based. The arm-at-end contract keeps that
+-- pathing out of `setup()`: construction holds only the cache
+-- fields (the constructor's), and the birth-to-plannable ramp runs
+-- from the first update pass - one candidate per pass, the
+-- pathless fast lane doing the staggering, each heavy pass
+-- back-pressuring the sensors ordered after this one - so N
+-- candidates cost N passes with no timer, cap, or scheduler, and
+-- Planning first runs once the ramp completes. Every threat ring
+-- is difficult terrain in the geometry module - priced, never blocking - so a
 -- search always yields a route and a destination inside a ring is
 -- reachable rather than refused; threats whose buffered rings touch
 -- cluster into one enclosing circle per group, which is what keeps
@@ -22,8 +29,8 @@
 -- corridor (a performance knob that never changes pricing). The
 -- terminal-independent geometry of that set caches per (threat
 -- signature, `pathmargin`) in a lattice shared by every search the
--- sensor runs: setup and the TTL refresh stream pay one build, and
--- only a threat change rebuilds. Air-only composition is
+-- sensor runs: the first recompute and the TTL refresh stream pay
+-- one build, and only a threat change rebuilds. Air-only composition is
 -- enforced in two layers: the registry's `appliesTo` and the
 -- tracker's guard compose the sensor for Air agents only - ground
 -- units and ships get their own pathfinding later.
@@ -259,14 +266,6 @@ local function retpath_stale(sig, fact, homepos, homekey, now)
 	return math.sqrt(dx^2 + dy^2 + dz^2) > DEST_EPS
 end
 
---- Does a candidate owe a return leg? Every non-homebase candidate
---- does, when a best homebase fact exists to price the leg to;
---- homebase candidates' reserve is the minimum.
-local function owed_return(fact, home)
-	return home ~= nil and home:getPosition() ~= nil and
-	       not utils.is_homebase_fact(fact)
-end
-
 --- Collect the destination candidates in stable key order: Node and
 --- Character facts with a known position.
 -- @param agent the Agent whose memory is scanned
@@ -386,9 +385,9 @@ end
 --- Fast lane: the first candidate missing its path or an owed return
 --- leg; return legs a candidate no longer owes are dropped in
 --- passing. Facts composed later are served by this before any
---- staleness scan. The owed test is the flattened `owed_return`
---- over the hoisted homebase position - home cannot change mid
---- scan, so one read serves the whole walk.
+--- staleness scan. The owed test walks over the hoisted homebase
+--- position - home cannot change mid scan, so one read serves the
+--- whole walk.
 -- @tparam table cands the candidates in key order
 -- @tparam table homepos the best homebase fact's position, or nil
 -- @treturn table [optional] the candidate record `{ key, fact }`
@@ -483,21 +482,6 @@ function FlightPath:_getbesthome()
 		self._home_gen = gen
 	end
 	return self._home, self._homekey
-end
-
---- Spawn-time initialization: path every candidate synchronously so
---- the first Planning pass has valid destinations.
--- @return boolean; always true, the setup succeeded
-function FlightPath:setup()
-	local agentpos = vector.Vec3(self.agent:getPoint())
-	local sig = self:_getsig()
-	local home, homekey = self:_getbesthome()
-
-	for _, cand in ipairs(self:_getcands()) do
-		self:_recompute(cand, agentpos, sig, home, homekey,
-				true, owed_return(cand.fact, home))
-	end
-	return true
 end
 
 --- The agent's threat lattice: the terminal-independent geometry
@@ -674,9 +658,11 @@ function FlightPath:_scan(sig, home, homekey)
 end
 
 --- Periodic update: cheap validation over all candidates, at most
---- one heavy operation per tick - a recompute when anything is
---- stale, else the executed-route corridor check, whose rejoin
---- splice is the one response to a corridor exit.
+--- one heavy operation per tick - the birth ramp's pathless
+--- candidate first (setup pathed nothing, so the first passes
+--- serve one candidate each), else the first stale entry, else the
+--- executed-route corridor check, whose rejoin splice is the one
+--- response to a corridor exit.
 --
 -- No world state symbols are written at runtime;
 -- sensors publish memory facts only.

@@ -231,6 +231,20 @@ local function fullpoly(path)
 	return pts
 end
 
+--- Drive update() passes until the sensor goes quiet. Under the
+-- arm-at-end contract setup() paths nothing: the
+-- birth-to-plannable ramp serves one candidate per pass, so a
+-- test observing pathed candidates drives the ramp first. Bounded
+-- so a sensor that never goes quiet fails instead of hanging.
+local function ramp(sensor)
+	for _ = 1, 64 do
+		if not sensor:update() then
+			return
+		end
+	end
+	error("FlightPath never went quiet")
+end
+
 describe("dct.ai.sensors.FlightPath", function()
 
 	before_each(function()
@@ -249,6 +263,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		assert.is_false(sensor:update())
 
 		assert.spy(atmosphere.getWind).was_not.called()
@@ -256,10 +271,48 @@ describe("dct.ai.sensors.FlightPath", function()
 			was_not.called()
 	end)
 
-	it("paths every candidate synchronously at setup", function()
+	it("performs no searches at setup", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+
+		-- the arm-at-end contract: setup holds construction-
+		-- gated work only - no candidate has a path, no
+		-- lattice was built, no signature string was built
+		assert.is_nil(agent:getFact(charkey("tanker-1")).path)
+		assert.is_nil(agent:getFact(charkey("tanker-1")).retpath)
+		assert.is_nil(agent:getFact("home-1").path)
+		assert.is_nil(sensor._lattice)
+		assert.is_nil(sensor._sig)
+	end)
+
+	it("ramps birth-to-plannable over N passes for N candidates",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+
+		-- two candidates (the tanker sorts first in key
+		-- order): pass 1 serves it - both its searches in
+		-- the one heavy pass - pass 2 the homebase, and the
+		-- third pass is light
+		assert.is_true(sensor:update())
+		local tanker = agent:getFact(charkey("tanker-1"))
+		assert.is_not_nil(tanker.path)
+		assert.is_not_nil(tanker.retpath)
+		assert.is_nil(agent:getFact("home-1").path)
+
+		assert.is_true(sensor:update())
+		assert.is_not_nil(agent:getFact("home-1").path)
+
+		assert.is_false(sensor:update())
+	end)
+
+	it("paths every candidate with detour-clear routes", function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
 
 		local tanker = agent:getFact(charkey("tanker-1"))
 		assert.is_not_nil(tanker.path)
@@ -300,6 +353,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		agent:setFact(Fact.KEYS.FUEL, ValueFact(50, 1))
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 
 		assert.is_nil(agent:getFact(Fact.KEYS.FUEL).path)
 		assert.is_nil(agent:getFact(
@@ -319,6 +373,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		-- path runs to the tanker and avoids the ring
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		assert.is_nil(agent:getFact(
 			threatkey("sam-1")).path)
 		assert.is_not_nil(agent:getFact(charkey("tanker-1")).path)
@@ -336,6 +391,7 @@ describe("dct.ai.sensors.FlightPath", function()
 
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		local sig = agent:getFact("dest-1").path.sig
 
 		-- the memory name (the fact's getName) leads each entry
@@ -351,6 +407,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 
 		agent:setFact(charkey("tanker-2"),
 			      mkchar("tanker-2", 25000, 5000))
@@ -374,6 +431,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 
 		-- the agent displaces far past any historical drift
 		-- epsilon with no plan under execution: nothing is
@@ -392,6 +450,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
 						   charkey("tanker-1")))
 
@@ -409,6 +468,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
 						   charkey("tanker-1")))
 		dcsem.setTime(50)
@@ -441,6 +501,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		local tanker = agent:getFact(charkey("tanker-1"))
 		local t1 = agent:getFact(threatkey("sam-1"))
 		local center = vector.Vec2(t1:getPosition())
@@ -493,6 +554,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
 						   charkey("tanker-1")))
 		dcsem.setTime(50)
@@ -522,6 +584,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 
 		local oldsig =
 			agent:getFact(charkey("tanker-1")).path.sig
@@ -548,6 +611,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 
 		-- a new, farther homebase composed (pathless, fast lane
 		-- first), then the old one is lost: the best homebase
@@ -571,6 +635,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 
 		dcsem.setTime(TTL + 1)
 		assert.is_true(sensor:update())
@@ -593,6 +658,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 
 		-- the agent ends up inside the outbound threat's
 		-- expanded ring (the planning envelope: 3000 m of
@@ -638,6 +704,7 @@ describe("dct.ai.sensors.FlightPath", function()
 
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		local path = agent:getFact("dest-1").path
 		assert.is_not_nil(path)
 		assert.is_equal(2500, path.origin.x)
@@ -661,6 +728,7 @@ describe("dct.ai.sensors.FlightPath", function()
 
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		local path = agent:getFact("dest-1").path
 		assert.is_not_nil(path)
 		assert.is_true(path.risk > 0)
@@ -685,6 +753,7 @@ describe("dct.ai.sensors.FlightPath", function()
 
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		local dest = agent:getFact("dest-1")
 		assert.is_not_nil(dest.path)
 		assert.is_equal(2, #dest.path.points)
@@ -703,6 +772,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 
 		local tanker = agent:getFact(charkey("tanker-1"))
 		assert.is_not_nil(tanker.retpath)
@@ -734,6 +804,7 @@ describe("dct.ai.sensors.FlightPath", function()
 			      mkthreat("sam-3", 14000, 0, 2000))
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 
 		local tanker = agent:getFact(charkey("tanker-1"))
 		local t3 = agent:getFact(threatkey("sam-3"))
@@ -754,6 +825,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		local lat = sensor._lattice
 		assert.is_not_nil(lat)
 
@@ -958,6 +1030,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		local sig = sensor._sig
 		local siggen = sensor._sig_gen
 		local lat = sensor._lattice
@@ -1003,6 +1076,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		local sig = sensor._sig
 		local siggen = sensor._sig_gen
 		local lat = sensor._lattice
@@ -1025,6 +1099,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		local cands = sensor._cands
 		local gen = agent:getFactGen()
 		assert.is_not_nil(cands)
@@ -1064,6 +1139,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		local agent = mkfixture()
 		local sensor = FlightPath(agent)
 		assert.is_true(sensor:setup())
+		ramp(sensor)
 		local home, homekey = sensor:_getbesthome()
 		local hgen = sensor._home_gen
 		assert.is_equal("home-1", homekey)
