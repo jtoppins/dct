@@ -69,6 +69,10 @@ local PARALLEL_EPS = 1e-6
 --- through a small ring.
 local THREAT_COST = 5
 
+-- Sign pairs walked by the bitangent solver: each tangent class
+-- (internal, external) emits one normal per sign, in this order.
+local TANGENT_SIGNS = { 1, -1, }
+
 -- The visibility-graph class is defined below the module-local
 -- helpers that drive it; forward-declared for `route`.
 local SearchGraph
@@ -80,6 +84,19 @@ local function rot(v)
 		return 1
 	end
 	return -1
+end
+
+--- Distance between two points: the dcsext `vector.distance`
+-- computation (`magnitude(b - a)`) transcribed onto raw `x`/`y`
+-- fields, so the per-pair and per-node hot loops perform no Vec2
+-- operations and allocate nothing.
+-- @param a first point, table with x and y
+-- @param b second point, same form as `a`
+-- @return number distance in meters
+local function ptdist(a, b)
+	local dx = b.x - a.x
+	local dy = b.y - a.y
+	return math.sqrt(dx*dx + dy*dy)
 end
 
 --- Distance from point `c` to the segment `a`-`b`, with the
@@ -112,26 +129,28 @@ local function segdist(a, b, c)
 	return vector.distance(a + ab*u, c)
 end
 
---- Length of the intersection of the segment `a`-`b` with the
---- circle at `c` with radius `r`: the in-threat chord the
---- threat pricing charges. Zero when the segment stays
---- clear of the circle; the interval is clamped into the segment
---- so an endpoint inside the circle pays only its portion.
--- @param a segment start, Vec2
--- @param b segment end, Vec2
--- @param c circle center, Vec2
+--- Core of `chord` over an already-differentiated segment: the
+--- segment delta `dx`, `dy` and its squared length `len2` are
+--- computed once by the caller and shared by every member circle
+--- priced against the same segment. The clamped-interval formula
+--- is `chord`'s, evaluated on raw `x`/`y` fields so the
+--- per-member walk performs no Vec2 operations.
+-- @param a segment start, table with x and y
+-- @param dx segment delta x, meters
+-- @param dy segment delta y, meters
+-- @param len2 squared segment length
+-- @param c circle center, table with x and y
 -- @param r circle radius
 -- @return number chord length in meters
-local function chord(a, b, c, r)
-	local d   = b - a
-	local len2 = vector.dot(d, d)
+local function chord_seg(a, dx, dy, len2, c, r)
 	if len2 <= LEN_EPS*LEN_EPS then
 		return 0
 	end
 
-	local f     = a - c
-	local dotfd = vector.dot(f, d)
-	local disc  = dotfd*dotfd - len2*(vector.dot(f, f) - r*r)
+	local fx    = a.x - c.x
+	local fy    = a.y - c.y
+	local dotfd = fx*dx + fy*dy
+	local disc  = dotfd*dotfd - len2*(fx*fx + fy*fy - r*r)
 	if disc <= 0 then
 		return 0
 	end
@@ -151,6 +170,22 @@ local function chord(a, b, c, r)
 	return (t2 - t1)*math.sqrt(len2)
 end
 
+--- Length of the intersection of the segment `a`-`b` with the
+--- circle at `c` with radius `r`: the in-threat chord the
+--- threat pricing charges. Zero when the segment stays
+--- clear of the circle; the interval is clamped into the segment
+--- so an endpoint inside the circle pays only its portion.
+-- @param a segment start, Vec2
+-- @param b segment end, Vec2
+-- @param c circle center, Vec2
+-- @param r circle radius
+-- @return number chord length in meters
+local function chord(a, b, c, r)
+	local dx = b.x - a.x
+	local dy = b.y - a.y
+	return chord_seg(a, dx, dy, dx*dx + dy*dy, c, r)
+end
+
 --- Edge cost over the graph's member circles: the segment's
 --- Euclidean length plus the threat price of the distance flown
 --- inside real (buffered) threat rings. Cluster circles contribute
@@ -162,11 +197,15 @@ end
 -- @return number the edge cost in cost-meters
 local function legcost(g, a, b)
 	local extra = 0
+	local dx = b.x - a.x
+	local dy = b.y - a.y
+	local len2 = dx*dx + dy*dy
 
 	for _, c in ipairs(g.members) do
-		extra = extra + THREAT_COST*chord(a, b, c.c, c.r)
+		extra = extra + THREAT_COST*
+			chord_seg(a, dx, dy, len2, c.c, c.r)
 	end
-	return vector.distance(a, b) + extra
+	return math.sqrt(len2) + extra
 end
 
 --- Common tangent lines between two circles, as tangent-point pairs.
@@ -188,25 +227,33 @@ end
 --   and external bitangents coincide pairwise (a point has exactly
 --   two tangents to a circle)
 local function bitangents(A, ra, B, rb)
-	local diff = B - A
-	local d = diff:magnitude()
+	local dx = B.x - A.x
+	local dy = B.y - A.y
+	local d = math.sqrt(dx*dx + dy*dy)
 	local out = {}
 
 	if d <= LEN_EPS then
 		return out
 	end
-	local e = diff / d
-	local n = vector.Vec2.new(-e.y, e.x)
+	local ex = dx / d
+	local ey = dy / d
+	local nx = -ey
+	local ny = ex
 
 	-- internal bitangents: normals on opposite sides
 	local ci = -(ra + rb)/d
 	if ci >= -1 and ci <= 1 then
 		local s = math.sqrt(1 - ci*ci)
-		for _, sign in ipairs({1, -1}) do
-			local m = e*ci + n*(sign*s)
+		for _, sign in ipairs(TANGENT_SIGNS) do
+			local mx = ex*ci + nx*(sign*s)
+			local my = ey*ci + ny*(sign*s)
+			local pax = A.x - ra*mx
+			local pay = A.y - ra*my
+			local pbx = B.x + rb*mx
+			local pby = B.y + rb*my
 			out[#out + 1] = {
-				pa = A - ra*m,
-				pb = B + rb*m,
+				pa = vector.Vec2.new(pax, pay),
+				pb = vector.Vec2.new(pbx, pby),
 				kind = "internal",
 			}
 		end
@@ -216,11 +263,16 @@ local function bitangents(A, ra, B, rb)
 	local ce = (rb - ra)/d
 	if ce >= -1 and ce <= 1 then
 		local s = math.sqrt(1 - ce*ce)
-		for _, sign in ipairs({1, -1}) do
-			local m = e*ce + n*(sign*s)
+		for _, sign in ipairs(TANGENT_SIGNS) do
+			local mx = ex*ce + nx*(sign*s)
+			local my = ey*ce + ny*(sign*s)
+			local pax = A.x - ra*mx
+			local pay = A.y - ra*my
+			local pbx = B.x - rb*mx
+			local pby = B.y - rb*my
 			out[#out + 1] = {
-				pa = A - ra*m,
-				pb = B - rb*m,
+				pa = vector.Vec2.new(pax, pay),
+				pb = vector.Vec2.new(pbx, pby),
 				kind = "external",
 			}
 		end
@@ -235,7 +287,10 @@ end
 -- tangent line (toward its partner point) and its rotation
 -- annotation `rho` - the rotation state (1 counter-clockwise, -1
 -- clockwise) a path must hold to depart smoothly along the line, the
--- article's cusp-culling annotation.
+-- article's cusp-culling annotation. Both directions are stored as
+-- raw unit-vector components (`dirx`/`diry` toward the partner
+-- point, `rhatx`/`rhaty` from the circle center to the tangent
+-- point) rather than Vec2s: the hot loops read them as scalars.
 -- @tparam table rec bitangent record `{ pa, pb, ca, cb, id }`
 -- @param which which end, "pa" or "pb"
 -- @param circles the graph's circle array, `{ c = Vec2, r = number }`
@@ -251,20 +306,28 @@ local function tpoint(rec, which, circles)
 	local partner = rec[(which == "pa") and "pb" or "pa"]
 	local circ    = (which == "pa") and rec.ca or rec.cb
 	local c       = circles[circ].c
-	local dir     = partner - pos
-	local rhat    = pos - c
-	local dirm    = dir / dir:magnitude()
-	local rhatm   = rhat / rhat:magnitude()
+	local dirx    = partner.x - pos.x
+	local diry    = partner.y - pos.y
+	local rhatx   = pos.x - c.x
+	local rhaty   = pos.y - c.y
+	local dirmag  = math.sqrt(dirx*dirx + diry*diry)
+	local rhatmag = math.sqrt(rhatx*rhatx + rhaty*rhaty)
+	local dirmx   = dirx / dirmag
+	local dirmy   = diry / dirmag
+	local rhatmx  = rhatx / rhatmag
+	local rhatmy  = rhaty / rhatmag
 
 	tp = {
-		id   = rec.id*2 + ((which == "pb") and 1 or 0),
-		rec  = rec,
-		pt   = which,
-		pos  = pos,
-		circ = circ,
-		rho  = rot(rhatm ^ dirm),
-		dir  = dirm,
-		rhat = rhatm,
+		id    = rec.id*2 + ((which == "pb") and 1 or 0),
+		rec   = rec,
+		pt    = which,
+		pos   = pos,
+		circ  = circ,
+		rho   = rot(rhatmx*dirmy - rhatmy*dirmx),
+		dirx  = dirmx,
+		diry  = dirmy,
+		rhatx = rhatmx,
+		rhaty = rhatmy,
 	}
 	rec[key] = tp
 	return tp
@@ -273,24 +336,31 @@ end
 --- Intersection of two tangent lines, the candidate corner point of
 -- tangent points `tp` and `t2`. Nil when the lines are near-parallel
 -- (their intersection runs to infinity - a full-circle hug) or X
--- coincides with `t2`; the vector from `tp` to X is returned alongside
--- for the caller's turn and length checks.
+-- coincides with `t2`; the components of the vector from `tp` to X
+-- are returned alongside for the caller's turn and length checks.
 -- @tparam table tp tangent-point record
 -- @tparam table t2 tangent-point record on the same circle
 -- @treturn [optional] Vec2 the corner point X
--- @treturn [optional] Vec2 vector from `tp` to X
+-- @treturn [optional] number x component of the vector from `tp` to X
+-- @treturn [optional] number y component of the vector from `tp` to X
 local function corner_point(tp, t2)
-	local crossd = tp.dir ^ t2.dir
+	local crossd = tp.dirx * t2.diry - tp.diry * t2.dirx
 	if math.abs(crossd) <= PARALLEL_EPS then
 		return nil
 	end
 
-	local t1 = ((t2.pos - tp.pos) ^ t2.dir) / crossd
-	local x = tp.pos + tp.dir * t1
-	if vector.distance(t2.pos, x) <= LEN_EPS then
+	local dx = t2.pos.x - tp.pos.x
+	local dy = t2.pos.y - tp.pos.y
+	local t1 = (dx * t2.diry - dy * t2.dirx) / crossd
+	local xx = tp.pos.x + tp.dirx * t1
+	local yy = tp.pos.y + tp.diry * t1
+	local ex = xx - t2.pos.x
+	local ey = yy - t2.pos.y
+	if math.sqrt(ex*ex + ey*ey) <= LEN_EPS then
 		return nil
 	end
-	return x, x - tp.pos
+	return vector.Vec2.new(xx, yy),
+		xx - tp.pos.x, yy - tp.pos.y
 end
 
 --- Is the corner edge leaving `node` toward `x` well formed?
@@ -299,13 +369,16 @@ end
 -- rings: a corner dipping into one is legal terrain and its
 -- sub-segments pay the threat price like any edge.
 -- @param node the directed tangent node the corner leaves from
--- @param seg the vector from the node's tangent point to X
+-- @param segx x component of the vector from the node's tangent
+--   point to X
+-- @param segy y component of the vector from the node's tangent
+--   point to X
 -- @return boolean
-local function corner_ok(node, seg)
+local function corner_ok(node, segx, segy)
 	local tp = node.tp
 
-	if vector.dot(seg, seg) <= LEN_EPS*LEN_EPS or
-	   rot(tp.rhat ^ seg) ~= node.sigma then
+	if segx*segx + segy*segy <= LEN_EPS*LEN_EPS or
+	   rot(tp.rhatx * segy - tp.rhaty * segx) ~= node.sigma then
 		return false
 	end
 	return true
@@ -593,7 +666,7 @@ function SearchGraph:_pair(i, j)
 	local cj = self.circles[hi]
 	local recs = {}
 	for _, bt in ipairs(bitangents(ci.c, ci.r, cj.c, cj.r)) do
-		if vector.distance(bt.pa, bt.pb) > LEN_EPS then
+		if ptdist(bt.pa, bt.pb) > LEN_EPS then
 			self._btid = self._btid + 1
 			recs[#recs + 1] = {
 				pa = bt.pa, pb = bt.pb,
@@ -638,14 +711,14 @@ end
 function SearchGraph:_linepoints(i, ci, list)
 	for _, rec in ipairs(bitangents(self.start, 0, ci.c, ci.r)) do
 		if rec.kind == "external" and
-		   vector.distance(rec.pa, rec.pb) > LEN_EPS then
+		   ptdist(rec.pa, rec.pb) > LEN_EPS then
 			list[#list + 1] = tpoint(self:_linerec("start",
 				rec.pa, i, rec.pb), "pb", self.circles)
 		end
 	end
 	for _, rec in ipairs(bitangents(ci.c, ci.r, self.goal, 0)) do
 		if rec.kind == "external" and
-		   vector.distance(rec.pa, rec.pb) > LEN_EPS then
+		   ptdist(rec.pa, rec.pb) > LEN_EPS then
 			list[#list + 1] = tpoint(self:_linerec("goal",
 				rec.pb, i, rec.pa), "pa", self.circles)
 		end
@@ -729,10 +802,12 @@ function SearchGraph:_neighbors_start(node)
 		graph.Edge(legcost(self, node.pos, self.goal))
 	for i in ipairs(self.circles) do
 		for _, tp in ipairs(self:_circlepoints(i)) do
-			local d = tp.pos - node.pos
-			local d2 = vector.dot(d, d)
+			local dx = tp.pos.x - node.pos.x
+			local dy = tp.pos.y - node.pos.y
+			local d2 = dx*dx + dy*dy
 			if d2 > LEN_EPS*LEN_EPS then
-				local sigma = rot(tp.rhat ^ d)
+				local cross = tp.rhatx * dy - tp.rhaty * dx
+				local sigma = rot(cross)
 				out[self:_tnode(tp, sigma)] =
 					graph.Edge(legcost(self, node.pos,
 							   tp.pos))
@@ -756,8 +831,8 @@ end
 -- @param out neighbor table to emit into
 function SearchGraph:_corner(node, t2, out)
 	local tp = node.tp
-	local x, seg = corner_point(tp, t2)
-	if x == nil or not corner_ok(node, seg) then
+	local x, segx, segy = corner_point(tp, t2)
+	if x == nil or not corner_ok(node, segx, segy) then
 		return
 	end
 
@@ -768,8 +843,11 @@ function SearchGraph:_corner(node, t2, out)
 	end
 	local cn = bucket[t2.id]
 	if cn == nil then
+		local ex = t2.pos.x - x.x
+		local ey = t2.pos.y - x.y
+		local cross = t2.rhatx * ey - t2.rhaty * ex
 		cn = { kind = "corner", pos = x,
-		       to = self:_tnode(t2, rot(t2.rhat ^ (t2.pos - x))), }
+		       to = self:_tnode(t2, rot(cross)), }
 		bucket[t2.id] = cn
 	end
 	out[cn] = graph.Edge(legcost(self, tp.pos, x))
@@ -814,8 +892,9 @@ function SearchGraph:_neighbors_tangent(node)
 
 	self:_corners(node, out)
 
-	local togoal = self.goal - tp.pos
-	local sigmadep = rot(tp.rhat ^ togoal)
+	local gx = self.goal.x - tp.pos.x
+	local gy = self.goal.y - tp.pos.y
+	local sigmadep = rot(tp.rhatx * gy - tp.rhaty * gx)
 	if sigmadep == node.sigma then
 		out[self.goalnode] =
 			graph.Edge(legcost(self, tp.pos, self.goal))
@@ -848,7 +927,7 @@ end
 function SearchGraph:heuristic()
 	local goal = self.goal
 	return function(node)
-		return vector.distance(node.pos, goal)
+		return ptdist(node.pos, goal)
 	end
 end
 
