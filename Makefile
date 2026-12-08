@@ -93,7 +93,7 @@ export LUACHECK_OPTS LUADOC LUADOC_OPTS
 generated_docs := docs/_reference
 generated_sources := src/$(MODNAME).lua
 source_files := $(generated_sources)
-source_files += $(filter %.lua, $(wildcard src/$(MODNAME)/* src/$(MODNAME)/*/*))
+source_files += $(filter %.lua, $(shell find src -type f -name '*.lua'))
 rm-files := $(generated_docs) $(generated_sources)
 install-targets := install_mod install_dcsext
 
