@@ -20,7 +20,7 @@ local FlytoNode = class("FlytoNode", Flyto)
 -- matching fact must still exist in memory with a known position.
 local function is_desired_fact(value)
 	local is_desired = function(fact)
-		return (fact == value and fact.position ~= nil)
+		return (fact == value and fact:getPosition() ~= nil)
 	end
 	return is_desired
 end

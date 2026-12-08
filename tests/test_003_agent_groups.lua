@@ -126,6 +126,17 @@ local function mkairunit(name)
 	return u
 end
 
+-- minimal fake ground unit: no Air attribute, so every aircraft-only
+-- component skips it
+local function mkgroundunit(name)
+	local u = mkairunit(name)
+
+	function u:getDesc()
+		return { attributes = { ["Ground vehicles"] = true, }, }
+	end
+	return u
+end
+
 local function mkplannedagent(grp)
 	local agent = Agent.fromGroup(grp)
 	agent:addSensor("Planning")
@@ -364,6 +375,7 @@ describe("Agent group management", function()
 		end
 		assert.is_true(sensornames.Planning)
 		assert.is_true(sensornames.Aircraft)
+		assert.is_true(sensornames.FlightPath)
 		assert.is_true(agent:goals()[1]:isa(dgoals.Idle))
 		local actionnames = {}
 		for _, action in ipairs(agent._actions) do
@@ -373,5 +385,32 @@ describe("Agent group management", function()
 		assert.is_true(actionnames.FlytoNode)
 		assert.is_nil(actionnames.InAir)
 		assert.is_nil(tracker:buildAgent(nil))
+	end)
+
+	it("keeps the FlightPath sensor off ground agents", function()
+		-- the registry's appliesTo backs the tracker guard; both
+		-- keep the route sensor air-only
+		local entry = Registry.resolve(Registry.KIND.SENSOR,
+					       "FlightPath")
+		assert.is_not_nil(entry)
+		assert.is_false(entry.appliesTo({}))
+		assert.is_false(entry.appliesTo({ attributes = {}, }))
+		assert.is_true(entry.appliesTo(
+			{ attributes = { Air = true, }, }))
+
+		local tracker = AgentTracker(2)
+		local grp = mkgroup("bravo", 2, { mkgroundunit(), })
+		groups_byname["bravo"] = grp
+
+		local agent = tracker:buildAgent(grp)
+		assert.is_not_nil(agent)
+		assert.is_true(agent._setup)
+		local sensornames = {}
+		for _, sensor in ipairs(agent._sensors) do
+			sensornames[sensor.__clsname] = true
+		end
+		assert.is_nil(sensornames.FlightPath)
+		assert.is_nil(sensornames.Aircraft)
+		assert.is_true(sensornames.Planning)
 	end)
 end)

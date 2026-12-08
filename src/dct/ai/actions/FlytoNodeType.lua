@@ -19,7 +19,7 @@ local function is_desired_node(nodetype)
 	local is_desired_fact = function(fact)
 		return (fact.type == Fact.TYPES.NODE and
 			fact.objtype.value == nodetype and
-			fact.position ~= nil)
+			fact:getPosition() ~= nil)
 	end
 	return is_desired_fact
 end

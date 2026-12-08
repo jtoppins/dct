@@ -28,6 +28,10 @@ _t.sensors = require(pkgname..".sensors")
 -- @see dct.ai.utils
 _t.utils = require(pkgname..".utils")
 
+--- Threat-avoiding route geometry for the FlightPath sensor.
+-- @see dct.ai.pathfind
+_t.pathfind = require(pkgname..".pathfind")
+
 --- Built-in Action components; auto-registers with the global Registry.
 -- @see dct.ai.actions
 _t.actions = require(pkgname..".actions")

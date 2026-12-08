@@ -81,7 +81,7 @@ WGET_OPTS             = $(if $(Q),-q)
 DISTPREFIX           := .build
 SCRIPTS_INSTALL_PATH  = $(REALPREFIX)Scripts
 CONFIGS_INSTALL_PATH  = $(REALPREFIX)Config
-DCSEXT_VERSION       := v13
+DCSEXT_VERSION       := v14.1
 DCSEXT_ZIP           := dcsext-$(DCSEXT_VERSION).zip
 DCSEXT_URL           := https://github.com/jtoppins/lua-libs/releases/download/$(DCSEXT_VERSION)/$(DCSEXT_ZIP)
 DCSEXT_DIR           := lua-libs-$(DCSEXT_VERSION)
@@ -140,6 +140,15 @@ tests: REALPREFIX=$(srctree)/tests/extern
 tests: generated install_dcsext
 	$(Q)(cd tests; $(LUATESTS))
 
+PHONY += bench bench-full
+bench: REALPREFIX=$(srctree)/tests/extern
+bench: generated install_dcsext
+	$(Q)(cd tests; $(LUATESTS) --run=$@)
+
+bench-full: REALPREFIX=$(srctree)/tests/extern
+bench-full: generated install_dcsext
+	$(Q)(cd tests; $(LUATESTS) --run=$@)
+
 PHONY += docs
 docs: generated generated-docs
 
@@ -162,6 +171,8 @@ help:
 	@echo '  check        - Run all unit tests and syntax checks'
 	@echo '  syntax       - Run luacheck lint checker'
 	@echo '  tests        - Run unit tests'
+	@echo '  bench        - Run pathfinding bench harness (quick mode)'
+	@echo '  bench-full   - Run pathfinding bench harness (full mode)'
 	@echo '  docs         - Build documentation'
 	@echo '  install      - Install mod into the directory specified by'
 	@echo '                 PREFIX'
