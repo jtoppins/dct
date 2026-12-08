@@ -53,9 +53,6 @@ Fact.OBJKIND = {
 	["NODE"]    = "Node",
 }
 
--- (factory resolved dynamically in getObject so test mocks of the
---  DCS globals take effect)
-
 function Fact.__mt.__tostring(fact)
 	return string.format("%s(%s) = %s", fact.__clsname or "Fact",
 		dcsext.table.getKey(Fact.TYPES, fact.type),
@@ -95,28 +92,54 @@ function Fact:refresh()
 	self.updatetime = timer.getTime()
 end
 
+function Fact:lastUpdated()
+	return self.updatetime
+end
+
+function Fact:getType()
+	return self.type
+end
+
 --- Set the object member of the Fact.
 -- @param name the name of the object
 -- @param kind the kind of object from Fact.OBJKIND table
 -- @param importance how important is the object - usage is
 --    context dependant
 function Fact:setObject(name, kind, importance)
-	self.object  = Attribute(check.string(name), importance)
-	self.objkind = dcsext.check.tblkey(kind, Fact.OBJKIND,
+	self:_set("object", check.string(name), importance)
+	self._objkind = dcsext.check.tblkey(kind, Fact.OBJKIND,
 					   "Fact.OBJKIND")
 end
 
---- Returns the object instance the fact references by name.
+--- Get the object member of the Fact.
+-- @return name of object
+-- @return importance of object
+-- @return kind of object
+function Fact:getObjectName()
+	local name, importance = self:_get("object")
+	return name, importance, self._objkind
+end
+
+function Fact:getObjectKind()
+	return self._objkind
+end
+
+--- Returns an object reference to the object referenced by name
+--  in the fact.
+-- (factory resolved dynamically in getObject so test mocks of the
+--  DCS globals take effect)
 -- @return correctly typed object reference
 function Fact:getObject()
-	if self.objkind == Fact.OBJKIND.GROUP then
-		return Group.getByName(self.object.value)
-	elseif self.objkind == Fact.OBJKIND.UNIT then
-		return Unit.getByName(self.object.value)
-	elseif self.objkind == Fact.OBJKIND.STATIC then
-		return StaticObject.getByName(self.object.value)
-	elseif self.objkind == Fact.OBJKIND.AIRBASE then
-		return Airbase.getByName(self.object.value)
+	local name, _, kind = self:getObjectName()
+
+	if kind == Fact.OBJKIND.GROUP then
+		return Group.getByName(name)
+	elseif kind == Fact.OBJKIND.UNIT then
+		return Unit.getByName(name)
+	elseif kind == Fact.OBJKIND.STATIC then
+		return StaticObject.getByName(name)
+	elseif kind == Fact.OBJKIND.AIRBASE then
+		return Airbase.getByName(name)
 	end
 	error("not supported")
 end
@@ -160,6 +183,18 @@ end
 
 function Fact:getValue()
 	return self:_get("value")
+end
+
+function Fact:setPath(p)
+	if p == nil then
+		self.path = nil
+	else
+		self.path = check.table(p)
+	end
+end
+
+function Fact:getPath()
+	return self.path
 end
 
 return Fact

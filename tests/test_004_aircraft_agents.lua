@@ -235,7 +235,7 @@ describe("dct.objects.CharacterFact", function()
 		assert.is_equal("KC-135", fact.objtype.value)
 		-- the fact owns its memory name: the default kind
 		-- is what FindTanker's three-arg sites compose
-		assert.is_equal(Fact.OBJKIND.AGENT, fact.objkind)
+		assert.is_equal(Fact.OBJKIND.AGENT, fact:getObjectKind())
 		assert.is_equal("Agent.tanker-1", fact:getKey())
 		assert.is_equal("Agent.tanker-1 (KC-135)",
 				tostring(fact))

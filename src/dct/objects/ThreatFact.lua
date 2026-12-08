@@ -41,7 +41,7 @@ function ThreatFact:__init(name, kind, importance, objtype, position,
 	self.type     = Fact.TYPES.THREAT
 	self:setPosition(position)
 	self:setOwner(owner)
-	self.radius   = check.number(radius)
+	self.radius   = tonumber(radius)
 end
 
 --- The fact's Agent-memory index name in the threat namespace:
@@ -50,6 +50,14 @@ end
 -- @treturn string the namespaced memory name
 function ThreatFact:getKey()
 	return KEYPREFIX .. CharacterFact.getKey(self)
+end
+
+function ThreatFact:setRadius(r)
+	self.radius = check.number(tonumber(r))
+end
+
+function ThreatFact:getRadius()
+	return self.radius
 end
 
 return ThreatFact

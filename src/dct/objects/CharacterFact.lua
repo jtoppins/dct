@@ -20,8 +20,7 @@ local CharacterFact = class("CharacterFact", Fact)
 -- `Unit.Bandit-1 (F-16)`), replacing the interface's JSON dump for
 -- character facts
 function CharacterFact.__mt.__tostring(fact)
-	return string.format("%s (%s)", fact:getKey(),
-			    tostring(fact.objtype.value))
+	return string.format("%s (%s)", fact:getKey(), fact:getObjType())
 end
 
 --- Constructor.
@@ -44,7 +43,8 @@ end
 -- constructed so every composer indexes memory identically.
 -- @treturn string the memory name
 function CharacterFact:getKey()
-	return tostring(self.objkind) .. "." .. self.object.value
+	local name, _, kind = self:getObjectName()
+	return tostring(kind) .. "." .. tostring(name)
 end
 
 return CharacterFact

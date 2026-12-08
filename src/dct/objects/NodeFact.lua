@@ -19,7 +19,7 @@ function NodeFact:__init(node, importance, ntype, path)
 	self:setObject(node, Fact.OBJKIND.NODE, importance)
 	self:setObjType(check.tblkey(ntype, NodeFact.TYPES,
 				     "NodeFact.TYPES"))
-	self.path    = path
+	self:setPath(path)
 	self.TYPES   = nil
 end
 
