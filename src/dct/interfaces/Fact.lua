@@ -42,6 +42,7 @@ Fact.KEYS = {
 	["FUEL"]          = "fuel",
 	["BINGO"]         = "bingo",
 	["GIVEABLEFUEL"]  = "giveablefuel", -- kg of fuel the agent can give (tankers)
+	["AMMO"]          = "ammo",         -- store counts (gun/aa/ag counts)
 }
 
 Fact.OBJKIND = {
@@ -128,10 +129,30 @@ end
 --  in the fact.
 -- (factory resolved dynamically in getObject so test mocks of the
 --  DCS globals take effect)
--- @return correctly typed object reference
+-- AGENT names resolve through the agent tracker's singleton
+-- registry, so any fact type can hold an agent member: nil until
+-- a tracker is registered, never an error.
+-- @return correctly typed object reference, or nil when an AGENT
+--   fact's tracker is not registered
 function Fact:getObject()
 	local name, _, kind = self:getObjectName()
 
+	if kind == Fact.OBJKIND.AGENT then
+		-- AGENT names resolve through the dcsext singleton
+		-- registry (upstream handoff #2, the class-singleton
+		-- mixin, which memoizes instances keyed by class
+		-- name); nil until a tracker is registered, never an
+		-- error
+		local registry = dcsext._singletons
+		if registry == nil then
+			return nil
+		end
+		local tracker = registry.AgentTracker
+		if tracker == nil then
+			return nil
+		end
+		return tracker:getAgent(name)
+	end
 	if kind == Fact.OBJKIND.GROUP then
 		return Group.getByName(name)
 	elseif kind == Fact.OBJKIND.UNIT then

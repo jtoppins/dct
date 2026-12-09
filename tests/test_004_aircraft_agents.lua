@@ -2059,6 +2059,106 @@ describe("dct.ai.actions aircraft", function()
 		assert.is_equal(100, Land(agent).order)
 	end)
 
+	it("carries the TARGETDEAD reset with the ATTARGET wildcard",
+	function()
+		local agent = mksimpleagent()
+		local m = FlytoTarget(agent)
+
+		-- the wildcard matches the goal's specific target
+		-- key; the reset re-scopes the kill symbol so a
+		-- second-target plan always prices the terminal
+		-- action (without it the move leg alone would
+		-- satisfy the Attack goal after a completed strike)
+		assert.is_equal(goap.Property.ANYHANDLE,
+				m.effects:get(WS.ID.ATTARGET).value)
+		assert.is_false(
+			m.effects:get(WS.ID.TARGETDEAD).value)
+	end)
+
+	it("records the runtime target and reset on the move success",
+	function()
+		local CharacterFact =
+			require("dct.objects.CharacterFact")
+		local agent = mkflyingagent({
+			mkunit("u1", { inair = true,
+				       y = utils.FW_CRUISE_ALT, }), })
+		local hb = NodeFact("near", 1, NodeFact.TYPES.HOMEBASE)
+		hb:setPosition(vector.Vec3.new(0, 0, 100000))
+		agent:setFact(nil, hb)
+		local fact = CharacterFact("tanker-1", Fact.OBJKIND.GROUP,
+					   1, "KC-135")
+		fact:setPosition(vector.Vec3.new(100, 5000, 20000))
+		agent:setFact("tanker-1", fact)
+		seed_path(fact)
+		seed_retpath(fact, hb)
+
+		local goal = Goal(goap.WorldState({
+			goap.Property(WS.ID.ATTARGET, "tanker-1"),
+		}))
+		agent:setPlan({ getGoal = function()
+			return goal end, })
+
+		-- the runtime writes are the action bodies' job: the
+		-- planner's synthesized states never touch the live
+		-- world state
+		assert.is_equal(-1,
+			agent:WS():get(WS.ID.ATTARGET).value)
+
+		local m = FlytoTarget(agent)
+		m:enter()
+		assert.is_equal(Action.Result.SUCCESS,
+				m:isComplete())
+
+		assert.is_equal("tanker-1",
+				agent:WS():get(WS.ID.ATTARGET).value)
+		assert.is_false(
+			agent:WS():get(WS.ID.TARGETDEAD).value)
+	end)
+
+	it("does not re-plan the move leg once the target is recorded",
+	function()
+		local agent = mkflyingagent({
+			mkunit("u1", { inair = true, }), })
+		agent:WS():get(WS.ID.INAIR).value = true
+
+		-- planner-mechanics pin: the gates are stubbed so the
+		-- plan shape is the only thing under test
+		local ft, ar = FlytoTarget(agent), A2ARefuel(agent)
+		ft.checkProceduralPreconditions =
+			function() return true end
+		ar.checkProceduralPreconditions =
+			function() return true end
+		local graph = WS.Graph(agent, {
+			Takeoff(agent), ft, ar,
+		})
+		local refuelgoal = Goal(goap.WorldState({
+			goap.Property(WS.ID.INAIR, true),
+			goap.Property(WS.ID.ATTARGET,
+				      "Group.tanker-1"),
+			goap.Property(WS.ID.STANCE,
+				      WS.STANCE.REFUELING),
+		}))
+
+		-- with the runtime ATTARGET value recorded (the
+		-- move's success wrote it), the refuel goal prices
+		-- the terminal action alone - a mid-refuel replan no
+		-- longer re-commands the route
+		agent:WS():get(WS.ID.ATTARGET).value = "Group.tanker-1"
+		local _, actions = goap.find_plan(graph, agent:WS(),
+			refuelgoal:WS(), nil, nil, true)
+		assert.is_equal(1, #actions)
+		assert.is_true(actions[1]:isa(A2ARefuel))
+
+		-- before the move's success the symbol is unset and
+		-- the replan re-commands the route (the old behavior)
+		agent:WS():get(WS.ID.ATTARGET).value = -1
+		local _, replan = goap.find_plan(graph, agent:WS(),
+			refuelgoal:WS(), nil, nil, true)
+		assert.is_equal(2, #replan)
+		assert.is_true(replan[1]:isa(FlytoTarget))
+		assert.is_true(replan[2]:isa(A2ARefuel))
+	end)
+
 	describe("Idle", function()
 		it("dispatches orbit for an in-air aircraft", function()
 			local agent = mksimpleagent(nil, {
@@ -3866,6 +3966,10 @@ describe("dct.systems.AgentTracker", function()
 		assert.is_true(actionnames.FlytoNodeType)
 		assert.is_true(actionnames.FlytoNode)
 		assert.is_true(actionnames.FlytoTarget)
+		-- the strike band: inert until a mission composes an
+		-- Attack goal at runtime
+		assert.is_true(actionnames.Bombing)
+		assert.is_true(actionnames.AttackRunway)
 		assert.is_nil(actionnames.InAir)
 		assert.is_nil(actionnames.A2ARefuel)
 
@@ -3931,6 +4035,16 @@ describe("dct.systems.AgentTracker", function()
 					mkgroup("ghost", 2), {}),
 				  target = unit, })
 		assert.spy(s).was_called(4)
+
+		-- SHOT and SHOOTING_END are routed: the Ammo
+		-- sensor's dirty-bit invalidation events
+		tracker:onEvent({ id = world.event.S_EVENT_SHOT,
+				  initiator = unit, })
+		assert.spy(s).was_called(5)
+
+		tracker:onEvent({ id = world.event.S_EVENT_SHOOTING_END,
+				  initiator = unit, })
+		assert.spy(s).was_called(6)
 	end)
 
 	it("removes agents on DCT death events", function()

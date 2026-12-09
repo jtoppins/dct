@@ -66,8 +66,8 @@ Context for any session or subagent designing `dct.ai` components
 - FlytoX move actions are command-phase: `enter()` issues the route
   and `isComplete()` reports SUCCESS immediately. The in-range
   threshold belongs to the terminal action, which varies by purpose
-  (Land's approach distance, A2ARefuel's 5NM join-up, a future attack
-  action's 40NM), so move actions never wait for arrival.
+  (Land's approach distance, A2ARefuel's 5NM join-up, a strike
+  action's 20NM band), so move actions never wait for arrival.
 - The tracked group set is frozen by `Agent:setup()`: `addGroup`
   asserts after setup, mirroring the component lock. `removeGroup`
   stays available for dead-group bookkeeping.

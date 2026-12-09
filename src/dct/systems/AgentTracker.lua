@@ -37,6 +37,11 @@ local relevents = {
 	[world.event.S_EVENT_HIT]             = true,
 	[world.event.S_EVENT_ENGINE_STARTUP]  = true,
 	[world.event.S_EVENT_ENGINE_SHUTDOWN] = true,
+	-- SHOT and SHOOTING_END are the Ammo sensor's dirty-bit
+	-- invalidation events (the sensor is composed with the
+	-- upstream dcsext ammo helper; TAKEOFF is routed already)
+	[world.event.S_EVENT_SHOT]            = true,
+	[world.event.S_EVENT_SHOOTING_END]    = true,
 }
 
 --- Events carrying a second object of interest besides the initiator;
@@ -146,6 +151,11 @@ function AgentTracker:buildAgent(grp)
 	agent:addAction("FlytoNodeType")
 	agent:addAction("FlytoNode")
 	agent:addAction("FlytoTarget")
+	-- the strike band: inert until a mission composes an Attack
+	-- goal at runtime, then plannable against the composed
+	-- target fact
+	agent:addAction("Bombing")
+	agent:addAction("AttackRunway")
 	if agent:hasAttribute("Refuelable") then
 		agent:addAction("A2ARefuel")
 		-- FindTanker has a non-generic constructor: the closure

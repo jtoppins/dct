@@ -10,10 +10,6 @@ local Fact    = require("dct.interfaces.Fact")
 local NodeFact = require("dct.objects.NodeFact")
 local CharacterFact = require("dct.objects.CharacterFact")
 
---- Ground-speed floor in m/s for the profile's time math: a strong
--- headwind must not produce a ~zero division.
-local GS_FLOOR = 50
-
 --- Intermediate step waypoints synthesized for a climb to the first
 -- leg's commanded altitude, at equal fractions of the leg's
 -- horizontal ground track.
@@ -32,18 +28,6 @@ local CRUISE_FLOW_DERATE = 0.005
 -- absurd altitudes.
 local CRUISE_FLOW_FLOOR = 0.5
 
---- Maximum flow rate (kg/s) of an aircraft desc table: afterburner
--- when the type has it, military power otherwise - the phase the
--- model prices worst case.
--- @tparam table acdesc the acting type desc table
--- @return number the maximum flow rate in kg/s
-local function maxflow(acdesc)
-	if acdesc.Kab ~= nil and acdesc.Kab > 0 then
-		return acdesc.Kab
-	end
-	return acdesc.Kmax
-end
-
 --- Cruise fuel-flow derate factor at an altitude: about 0.5 percent
 -- per 1000 ft, floored - at 40000 ft exactly 0.8, the constant the
 -- old bingo model applied at every altitude.
@@ -57,6 +41,24 @@ end
 
 local utils = {}
 
+--- Ground-speed floor in m/s for the time math (the profile's legs
+-- and the strike's pricing): a strong headwind must not produce a
+-- ~zero division.
+utils.GS_FLOOR = 50
+
+--- Maximum flow rate (kg/s) of an aircraft desc table: afterburner
+-- when the type has it, military power otherwise - the phase the
+-- model prices worst case (the profile's climbs and the strike's
+-- on-task window both read it).
+-- @tparam table acdesc the acting type desc table
+-- @return number the maximum flow rate in kg/s
+function utils.maxflow(acdesc)
+	if acdesc.Kab ~= nil and acdesc.Kab > 0 then
+		return acdesc.Kab
+	end
+	return acdesc.Kmax
+end
+
 --- Fixed-wing cruise altitude in meters (barometric), the fallback
 -- when the Aircraft sensor has not seeded the cruisealt desc key.
 utils.FW_CRUISE_ALT = 7620
@@ -67,11 +69,13 @@ utils.HELI_CRUISE_AGL = 2000 * 0.3048
 
 --- A unit is live when it exists and its life is 1 or greater; a life
 -- below 1 means the unit is in the process of dying and is treated as
--- dead.
+-- dead. Delegates to `dcsext.world.unit.isAlive` (byte-identical; the
+-- group helper also checks existence) - `dcsext` is external, so no
+-- require cycle.
 -- @param unit DCS Unit object instance
 -- @return boolean, true when the unit is live
 function utils.is_unit_live(unit)
-	return unit ~= nil and unit:isExist() and unit:getLife() >= 1
+	return dcsunit.isAlive(unit)
 end
 
 --- Compare two facts' confidence levels and return the fact with the
@@ -270,15 +274,15 @@ local function priced_legs(agent, tagged, cruisespeed, climb)
 			gs = dcsunit.CAStoGS(cruisespeed,
 				{ x = a.x, y = alt, z = a.z, },
 				{ x = b.x, y = alt, z = b.z, })
-			if gs == nil or gs < GS_FLOOR then
-				gs = GS_FLOOR
+			if gs == nil or gs < utils.GS_FLOOR then
+				gs = utils.GS_FLOOR
 			end
 			time = dist/gs
 		end
 
 		local flow
 		if climb ~= nil and i <= climb then
-			flow = maxflow(acdesc)
+			flow = utils.maxflow(acdesc)
 		else
 			flow = acdesc.Kmax*cruise_factor(alt)
 		end
@@ -319,7 +323,7 @@ local function climb_residual(agent, legs, climb, gain)
 	if residual <= 0 then
 		return 0, 0
 	end
-	return maxflow(agent:getDescKey("desc"))*residual, residual
+	return utils.maxflow(agent:getDescKey("desc"))*residual, residual
 end
 
 --- Compute the flight profile of a tagged-points path: the single

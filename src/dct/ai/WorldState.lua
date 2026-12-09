@@ -17,6 +17,8 @@ WorldState.ID = {
 	["ATNODE"]         = "atNode",         -- <node fact>
 	["ATNODETYPE"]     = "atNodeType",     -- <enum>
 	["ATTARGET"]       = "atTarget",       -- <agent-name>, -1 until set
+	["TARGETDEAD"]     = "targetDead",     -- <bool> the target named
+	                                           -- by ATTARGET is dead
 	["STANCE"]         = "stance",         -- <enum>
 	["REACTEDTOEVENT"] = "reactedToEvent", -- <event-id>
 }
