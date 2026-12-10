@@ -743,15 +743,15 @@ local function anchors(lat, startv, goalv, k)
 	local out = {}
 
 	for _, cl in ipairs(lat.clusters) do
-		local env = cl.env
-		local a = vector.distance(env.c, startv) < env.r
-		local b = vector.distance(env.c, goalv) < env.r
+		local clenv = cl.env
+		local a = vector.distance(clenv.c, startv) < clenv.r
+		local b = vector.distance(clenv.c, goalv) < clenv.r
 		if a or b then
 			for i = 1, #cl.members do
 				out[#out + 1] = cl.members[i]
 			end
 		else
-			out[#out + 1] = env
+			out[#out + 1] = clenv
 		end
 	end
 

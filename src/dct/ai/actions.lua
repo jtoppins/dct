@@ -16,6 +16,8 @@ local FlytoNodeType = require("dct.ai.actions.FlytoNodeType")
 local FlytoNode     = require("dct.ai.actions.FlytoNode")
 local FlytoTarget   = require("dct.ai.actions.FlytoTarget")
 local A2ARefuel    = require("dct.ai.actions.A2ARefuel")
+local Bombing      = require("dct.ai.actions.Bombing")
+local AttackRunway = require("dct.ai.actions.AttackRunway")
 
 --- Test the description table for the DCS "Air" attribute.
 local function is_aircraft(desc)
@@ -65,6 +67,19 @@ local function register()
 		factory = A2ARefuel,
 		appliesTo = is_refuelable,
 	})
+	-- the strike band: alternatives for the TARGETDEAD symbol,
+	-- discriminated by fact kind at plan time; the tracker
+	-- composes both for aircraft agents
+	Registry.register(Registry.KIND.ACTION, {
+		name = "Bombing",
+		factory = Bombing,
+		appliesTo = is_aircraft,
+	})
+	Registry.register(Registry.KIND.ACTION, {
+		name = "AttackRunway",
+		factory = AttackRunway,
+		appliesTo = is_aircraft,
+	})
 end
 
 register()
@@ -81,4 +96,6 @@ return {
 	FlytoNode     = FlytoNode,
 	FlytoTarget   = FlytoTarget,
 	A2ARefuel     = A2ARefuel,
+	Bombing       = Bombing,
+	AttackRunway  = AttackRunway,
 }

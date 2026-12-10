@@ -81,6 +81,7 @@ files["tests/*"] = {
 		"env",
 		"coord",
 		"land",
+		"radio",
 	},
 }
 

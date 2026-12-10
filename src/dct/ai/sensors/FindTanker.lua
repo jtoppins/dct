@@ -23,6 +23,7 @@
 local class    = require("dcsext.class")
 local Timer    = require("dcsext.Timer")
 local vector   = require("dcsext.vector")
+local singleton = require("dcsext.singleton")
 local Sensor   = require("dct.interfaces.Sensor")
 local Fact     = require("dct.interfaces.Fact")
 local GoalFact = require("dct.objects.GoalFact")
@@ -59,16 +60,18 @@ local function discover(agent)
 end
 
 --- A tanker unit is usable when it is live and airborne, its
--- controlling agent resolves through the injected lookup (a nil
--- result means a player-flown tanker with no controlling agent), and
--- that agent's GIVEABLEFUEL mass covers the receiver's refuel deficit
--- (the boundary counts: giveable equal to the deficit passes).
-local function is_usable(self, unit, name, deficit)
+-- controlling agent resolves through the dcsext singleton registry
+-- (a nil tracker or nil agent means no controlling agent - a
+-- player-flown tanker), and that agent's GIVEABLEFUEL mass covers
+-- the receiver's refuel deficit (the boundary counts: giveable
+-- equal to the deficit passes).
+local function is_usable(unit, name, deficit)
 	if not utils.is_unit_live(unit) or not unit:inAir() then
 		return false
 	end
 
-	local tanker = self._agentlookup(name)
+	local tracker = singleton.getSingleton("AgentTracker")
+	local tanker = tracker and tracker:getAgent(name)
 	if tanker == nil then
 		return false
 	end
@@ -102,7 +105,7 @@ local function try_refresh(self, units, deficit)
 	-- describes; the pin itself is the composed memory name
 	local name = fact.object.value
 	local unit = units[name]
-	if unit == nil or not is_usable(self, unit, name, deficit) then
+	if unit == nil or not is_usable(unit, name, deficit) then
 		return false
 	end
 
@@ -118,7 +121,7 @@ local function nearest(self, units, deficit)
 	local best, bestname, bestdist
 
 	for name, unit in pairs(units) do
-		if is_usable(self, unit, name, deficit) then
+		if is_usable(unit, name, deficit) then
 			local dist = vector.distance(pos,
 				vector.Vec3(unit:getPoint()))
 			if bestdist == nil or dist < bestdist then
@@ -193,17 +196,12 @@ local FindTanker = class("FindTanker", Sensor)
 --- Constructor. Runs at order 30 - after the Aircraft sensor (order
 -- 20) publishes the fuel facts and before the Planning sensor (order
 -- 70) scores goals - on a 600 s cadence, since tankers do not change
--- often.
+-- often. The controlling-agent lookup happens through the dcsext
+-- singleton registry at usability-gate time, so the constructor
+-- takes no lookup argument.
 -- @param agent the Agent the sensor is attached to
--- @param agentlookup a narrow name-to-agent closure called with a
---   tanker group/agent name, returning the agent controlling that
---   tanker or nil when there is none (player-flown tankers); it is
---   injected by the composer (AgentTracker) so dct.ai never requires
---   dct.systems (require cycle) - the closure is the only bridge to
---   the controlling-agent world
-function FindTanker:__init(agent, agentlookup)
+function FindTanker:__init(agent)
 	Sensor.__init(self, agent, 30)
-	self._agentlookup = agentlookup
 	self._pin = nil
 	self._timer = Timer(UPDATE_TIME, timer.getTime)
 end

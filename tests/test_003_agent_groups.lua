@@ -12,6 +12,7 @@ local dsensors    = require("dct.ai.sensors")
 local dactions    = require("dct.ai.actions")
 local dgoals      = require("dct.ai.goals")
 local AgentTracker= require("dct.systems.AgentTracker")
+local singleton   = require("dcsext.singleton")
 
 -- fake DCS controller recording tasks handed to it
 local function mkctrl()
@@ -153,6 +154,7 @@ describe("Agent group management", function()
 	local orig_getdescbyname
 
 	before_each(function()
+		singleton.resetSingleton("AgentTracker")
 		Registry.reset()
 		dsensors.register()
 		dactions.register()

@@ -3,9 +3,8 @@
 --- sensors - registry of built-in Sensor components available to Agents.
 -- Loading the module auto-registers the built-in sensors with the global
 -- Registry. The exported `register` hook re-registers them after a
--- `Registry.reset()`; this is intended for tests. FindTanker is
--- exported but not registered; AgentTracker composes it at runtime
--- for Refuelable agents (see the export comment).
+-- `Registry.reset()`; this is intended for tests. AgentTracker
+-- composes FindTanker for Refuelable agents.
 -- @module dct.ai.sensors
 
 local Registry = require("dct.ai.Registry")
@@ -36,6 +35,10 @@ local function register()
 			       desc.attributes["Air"] ~= nil
 		end,
 	})
+	Registry.register(Registry.KIND.SENSOR, {
+		name = "FindTanker",
+		factory = FindTanker,
+	})
 end
 
 register()
@@ -45,10 +48,5 @@ return {
 	Planning = Planning,
 	Aircraft = Aircraft,
 	FlightPath = FlightPath,
-	--- FindTanker is exported but NOT Registry-registered: its
-	-- constructor is non-generic (it takes the agentlookup
-	-- closure), so the composer (AgentTracker) constructs it via a
-	-- closure spec - the same precedent as the A2ARefuel goal in
-	-- dct.ai.goals.
 	FindTanker = FindTanker,
 }

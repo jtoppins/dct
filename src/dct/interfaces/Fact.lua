@@ -3,6 +3,7 @@
 local class = require("dcsext.class")
 local check = require("dcsext.check")
 local vector = require("dcsext.vector")
+local singleton = require("dcsext.singleton")
 local Attribute = require("dct.objects.Attribute")
 
 --- A generic data-structure that represents a piece of knowledge
@@ -42,6 +43,7 @@ Fact.KEYS = {
 	["FUEL"]          = "fuel",
 	["BINGO"]         = "bingo",
 	["GIVEABLEFUEL"]  = "giveablefuel", -- kg of fuel the agent can give (tankers)
+	["AMMO"]          = "ammo",         -- store counts (gun/aa/ag counts)
 }
 
 Fact.OBJKIND = {
@@ -128,10 +130,24 @@ end
 --  in the fact.
 -- (factory resolved dynamically in getObject so test mocks of the
 --  DCS globals take effect)
--- @return correctly typed object reference
+-- AGENT names resolve through the agent tracker's singleton
+-- registry, so any fact type can hold an agent member: nil until
+-- a tracker is constructed, never an error.
+-- @return correctly typed object reference, or nil when an AGENT
+--   fact's tracker is not constructed
 function Fact:getObject()
 	local name, _, kind = self:getObjectName()
 
+	if kind == Fact.OBJKIND.AGENT then
+		-- AGENT names resolve through the dcsext singleton
+		-- registry; nil until a tracker is constructed,
+		-- never an error
+		local tracker = singleton.getSingleton("AgentTracker")
+		if tracker == nil then
+			return nil
+		end
+		return tracker:getAgent(name)
+	end
 	if kind == Fact.OBJKIND.GROUP then
 		return Group.getByName(name)
 	elseif kind == Fact.OBJKIND.UNIT then
