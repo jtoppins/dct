@@ -7,17 +7,18 @@
 -- tracked agents (by the event's initiator/target/place objects)
 -- before the tracker's own handlers process the event, and DCT death
 -- events remove the dead agent. Refuelable agents additionally get
--- the A2ARefuel action and the FindTanker sensor, composed through
--- a closure spec that injects the tracker's name-to-agent lookup.
--- Agents are stored by group name; their periodic update functions
--- are run from here.
+-- the A2ARefuel action and the FindTanker sensor; FindTanker
+-- resolves its controlling agents back through the dcsext singleton
+-- registry (the tracker opts into the class-singleton mixin below),
+-- so dct.ai never requires dct.systems. Agents are stored by group
+-- name; their periodic update functions are run from here.
 -- @classmod dct.systems.AgentTracker
 
 local class = require("dcsext.class")
 local Command = require("dcsext.interfaces.Command")
 local EventHandler = require("dcsext.interfaces.EventHandler")
+local singleton = require("dcsext.singleton")
 local Agent = require("dct.ai.Agent")
-local FindTanker = require("dct.ai.sensors.FindTanker")
 local utils = require("dct.ai.utils")
 local dctevent = require("dct.event")
 
@@ -72,6 +73,13 @@ end
 
 local AgentTracker = class("AgentTracker", EventHandler)
 
+-- opt into the dcsext class-singleton mixin: the first
+-- construction memoizes the tracker into the singleton registry
+-- keyed by __clsname and later constructions return that instance
+-- ignoring their arguments, so consumers (dct.interfaces.Fact,
+-- FindTanker) resolve the one tracker without a require cycle
+singleton.make_singleton(AgentTracker)
+
 --- Constructor.
 -- @param updateRate how often, in seconds, the tracked agents' update
 --   functions run
@@ -90,8 +98,15 @@ function AgentTracker:__init(updateRate)
 end
 
 --- Register the tracker as an event handler and schedule its
--- periodic updates with the DCS scheduler.
+-- periodic updates with the DCS scheduler. Idempotent: the
+-- _registered flag makes a second call a no-op, so the singleton
+-- instance can never enroll twice with the DCS event bus (a double
+-- enrollment would duplicate every event dispatch).
 function AgentTracker:register()
+	if self._registered then
+		return
+	end
+	self._registered = true
 	EventHandler.register(self)
 	Command.register(self)
 end
@@ -128,9 +143,10 @@ end
 -- appliesTo backs this and the guard below keeps the composition
 -- quiet for ground and ship agents - they get their own
 -- pathfinding later); Refuelable agents additionally get the
--- A2ARefuel action and the FindTanker sensor, injected with the
--- tracker's name-to-agent lookup through a closure spec so
--- dct.ai never requires dct.systems.
+-- A2ARefuel action and the FindTanker sensor, resolved by its
+-- registered name - FindTanker reads its controlling agents back
+-- from the dcsext singleton registry, so dct.ai never requires
+-- dct.systems.
 -- @param grp the DCS group reference
 -- @return an Agent instance, or nil if grp is nil or the Agent's
 --     setup failed (the DCS group is left alive but unmanaged)
@@ -158,17 +174,12 @@ function AgentTracker:buildAgent(grp)
 	agent:addAction("AttackRunway")
 	if agent:hasAttribute("Refuelable") then
 		agent:addAction("A2ARefuel")
-		-- FindTanker has a non-generic constructor: the closure
-		-- spec injects a narrow name-to-agent lookup over the
-		-- tracker's agent set, so dct.ai never requires
-		-- dct.systems. The lookup is resolved at composition
-		-- time, not capture time, so a tanker spawned later is
-		-- found on a later FindTanker pass.
-		agent:addSensor(function(a)
-			return FindTanker(a, function(n)
-				return self._agents[n]
-			end)
-		end)
+		-- FindTanker is registered like every other sensor;
+		-- it resolves controlling agents through the dcsext
+		-- singleton registry at usability-gate time, so a
+		-- tanker spawned later is found on a later FindTanker
+		-- pass
+		agent:addSensor("FindTanker")
 	end
 	agent:addGoal("Idle")
 	agent:addGoal("RTB")
@@ -258,6 +269,16 @@ function AgentTracker:remove(agent)
 		return
 	end
 	self._agents[agent:getName()] = nil
+end
+
+--- Resolve a tracked Agent by group name. This is the accessor
+-- registry consumers use (through dcsext.singleton.getSingleton),
+-- so they never touch the private agent map.
+-- @param name the agent's group name
+-- @return the Agent, or nil when no agent is tracked under that
+--     name
+function AgentTracker:getAgent(name)
+	return self._agents[name]
 end
 
 --- Create any new pending Agent objects. A pending group composes at

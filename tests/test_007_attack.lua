@@ -17,6 +17,8 @@ local ValueFact     = require("dct.objects.ValueFact")
 local Waypoint = require("dcsext.ai.Waypoint")
 local dcsunit  = require("dcsext.world").unit
 local utils    = require("dct.ai.utils")
+local singleton = require("dcsext.singleton")
+local AgentTracker = require("dct.systems.AgentTracker")
 
 -- DCS's atmosphere API is an empty stub in the test environment, so
 -- the flight-profile pricing has nothing to convert from. Supply a
@@ -394,21 +396,21 @@ describe("dct.objects.CharacterFact strike members", function()
 	end)
 end)
 
--- luacheck: push ignore 122
 describe("dct.interfaces.Fact AGENT resolution", function()
 	local fact
 
 	before_each(function()
 		fact = CharacterFact("tanker-1", Fact.OBJKIND.AGENT, 1,
 				     "KC-135")
-		-- the singleton registry is empty in the test
-		-- environment (upstream handoff #2 not landed and no
-		-- tracker constructed)
-		dcsext._singletons = nil
+		-- the singleton registry is process-global across
+		-- test files: clear any tracker memoized by an
+		-- earlier test before asserting the unregistered
+		-- state
+		singleton.resetSingleton("AgentTracker")
 	end)
 
 	after_each(function()
-		dcsext._singletons = nil
+		singleton.resetSingleton("AgentTracker")
 	end)
 
 	it("resolves nil while no tracker is registered", function()
@@ -418,14 +420,14 @@ describe("dct.interfaces.Fact AGENT resolution", function()
 
 	it("resolves through the registry when a tracker registered",
 	function()
-		local fakeagent = { isDead = function()
-			return false end, }
-		dcsext._singletons = {
-			AgentTracker = { getAgent = function(_, name)
-				return name == "tanker-1" and fakeagent
-					or nil
-			end, },
+		local fakeagent = {
+			getName = function() return "tanker-1" end,
+			isDead = function() return false end,
 		}
+		-- construction is the sanctioned way to register:
+		-- it memoizes the tracker into the singleton registry
+		local tracker = AgentTracker(2)
+		tracker:add(fakeagent)
 
 		assert.is_equal(fakeagent, fact:getObject())
 		assert.is_true(fact:isAlive())
@@ -441,18 +443,14 @@ describe("dct.interfaces.Fact AGENT resolution", function()
 		bare:setObject("tanker-1", Fact.OBJKIND.AGENT, 1)
 		assert.is_nil(bare:getObject())
 
-		local fakeagent = { isDead = function()
-			return false end, }
-		dcsext._singletons = {
-			AgentTracker = { getAgent = function(_, name)
-				return name == "tanker-1" and fakeagent
-					or nil
-			end, },
+		local fakeagent = {
+			getName = function() return "tanker-1" end,
+			isDead = function() return false end,
 		}
+		AgentTracker(2):add(fakeagent)
 		assert.is_equal(fakeagent, bare:getObject())
 	end)
 end)
--- luacheck: pop
 
 describe("dct.ai.WorldState TARGETDEAD", function()
 	it("defines the TARGETDEAD symbol defaulting false", function()

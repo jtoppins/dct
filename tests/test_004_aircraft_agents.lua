@@ -6,6 +6,7 @@ require("dct")
 local Fact = require("dct.interfaces.Fact")
 
 local event = require("dct.event")
+local singleton = require("dcsext.singleton")
 
 -- DCS's atmosphere API is an empty stub in the test environment, so
 -- the flight-profile pricing (dcsext world's CAStoGS) has nothing to
@@ -1499,6 +1500,9 @@ describe("dct.ai.sensors.FindTanker", function()
 	local ValueFact     = require("dct.objects.ValueFact")
 	local A2ARefuelGoal = require("dct.ai.goals.A2ARefuel")
 	local vector        = require("dcsext.vector")
+	local AgentTracker  = require("dct.systems.AgentTracker")
+	local Registry      = require("dct.ai.Registry")
+	local dsensors      = require("dct.ai.sensors")
 
 	local groups_byname
 	local orig_getbyname
@@ -1507,8 +1511,12 @@ describe("dct.ai.sensors.FindTanker", function()
 	local providers
 	local servicecalls
 	local tankeragents
+	local tracker
 
 	before_each(function()
+		Registry.reset()
+		dsensors.register()
+
 		groups_byname = {}
 		orig_getbyname = Group.getByName
 		Group.getByName = function(name)
@@ -1527,21 +1535,31 @@ describe("dct.ai.sensors.FindTanker", function()
 			return providers
 		end
 		tankeragents = {}
+		-- FindTanker resolves controlling agents through the
+		-- singleton registry: clear any tracker memoized by an
+		-- earlier test, then give this test its own tracker to
+		-- register tanker agents with
+		singleton.resetSingleton("AgentTracker")
+		tracker = AgentTracker(2)
 	end)
 
 	after_each(function()
 		Group.getByName = orig_getbyname
 		Unit.getDescByName = orig_getdescbyname
 		coalition.getServiceProviders = orig_serviceproviders
+		singleton.resetSingleton("AgentTracker")
 	end)
 
 	-- a fake controlling agent for a tanker; carries only the
-	-- giveable-fuel fact the mass-balance gate reads
+	-- giveable-fuel fact the mass-balance gate reads, and is
+	-- registered with the test's tracker so FindTanker's
+	-- singleton-registry lookup resolves it
 	local function mktankeragent(name, giveable)
 		local agent = Agent(name, 2)
 		agent:setFact(Fact.KEYS.GIVEABLEFUEL,
 			      ValueFact(giveable, 1))
 		tankeragents[name] = agent
+		tracker:add(agent)
 		return agent
 	end
 
@@ -1572,19 +1590,15 @@ describe("dct.ai.sensors.FindTanker", function()
 	end
 
 	-- receiver agent composed the way the AgentTracker will:
-	-- the FindTanker sensor via a closure spec carrying a
-	-- narrow name-to-agent lookup
+	-- the FindTanker sensor by its registered name (the sensor
+	-- resolves controlling agents through the singleton
+	-- registry)
 	local function mkreceiver(units)
-		local FindTanker = require("dct.ai.sensors.FindTanker")
 		local grp = mkgroup("receiver", 2, units)
 		groups_byname["receiver"] = grp
 		local agent = Agent.fromGroup(grp)
 		agent:setDescKey("refuelpct", 0.85)
-		agent:addSensor(function(a)
-			return FindTanker(a, function(n)
-				return tankeragents[n]
-			end)
-		end)
+		agent:addSensor("FindTanker")
 		agent:setup()
 		return agent
 	end
@@ -1906,9 +1920,7 @@ describe("dct.ai.sensors.FindTanker", function()
 		local grp = mkgroup("receiver", 2, {})
 		groups_byname["receiver"] = grp
 		local agent = Agent.fromGroup(grp)
-		local s = FindTanker(agent, function()
-			return nil
-		end)
+		local s = FindTanker(agent)
 		assert.is_equal(30, s.order)
 	end)
 end)
@@ -3831,6 +3843,10 @@ describe("dct.systems.AgentTracker", function()
 	local orig_serviceproviders
 
 	before_each(function()
+		-- every construction memoizes into the singleton
+		-- registry, so clear it before each test builds its
+		-- own tracker
+		singleton.resetSingleton("AgentTracker")
 		Registry.reset()
 		dsensors.register()
 		dactions.register()
@@ -3880,6 +3896,34 @@ describe("dct.systems.AgentTracker", function()
 		end
 		return u
 	end
+
+	-- luacheck: push ignore 122
+	it("registers with the DCS bus only once", function()
+		local tracker = AgentTracker(2)
+		local handlers = 0
+		local schedules = 0
+		local orig_add = world.addEventHandler
+		local orig_sched = timer.scheduleFunction
+		world.addEventHandler = function(--[[handler]])
+			handlers = handlers + 1
+		end
+		timer.scheduleFunction = function(--[[fn, arg, time]])
+			schedules = schedules + 1
+			return 1
+		end
+
+		tracker:register()
+		tracker:register()
+
+		world.addEventHandler = orig_add
+		timer.scheduleFunction = orig_sched
+
+		-- a second register() is a no-op: one enrollment with
+		-- the event bus, one scheduler entry
+		assert.is_equal(1, handlers)
+		assert.is_equal(1, schedules)
+	end)
+	-- luacheck: pop
 
 	it("validates airplane/helicopter non-player groups", function()
 		local tracker = AgentTracker(2)
@@ -3998,7 +4042,7 @@ describe("dct.systems.AgentTracker", function()
 		assert.is_true(actionnames.A2ARefuel)
 
 		-- the refuelable agent also gets the FindTanker
-		-- sensor, composed with the tracker-lookup closure
+		-- sensor, composed by its registered name
 		local sensornames = {}
 		for _, s in ipairs(agent._sensors) do
 			sensornames[s.__clsname] = true
