@@ -16,4 +16,8 @@ _t.AgentTracker = require(pkgname..".AgentTracker")
 -- @see dct.systems.TargetStore
 _t.TargetStore = require(pkgname..".TargetStore")
 
+--- Manages Mission lifecycle and dispatches goal completion.
+-- @see dct.systems.MissionStore
+_t.MissionStore = require(pkgname..".MissionStore")
+
 return _t

@@ -12,4 +12,8 @@ local _t = {}
 -- @see dct.missions.Mission
 _t.Mission = require(pkgname..".Mission")
 
+--- AttackMission concrete Mission subclass.
+-- @see dct.missions.AttackMission
+_t.AttackMission = require(pkgname..".AttackMission")
+
 return _t
