@@ -67,8 +67,8 @@ describe("dct.missions.AttackMission", function()
 			assert.is_true(msn:goal():isa(Attack))
 
 			local at = msn:goal():WS():get(WS.ID.ATTARGET)
-			assert.is_equal("mission_intel0", at.value)
-			assert.is_false(at.value == TARGETKEY)
+			assert.is_equal(TARGETKEY, at.value)
+			assert.is_equal(msn._injectedTargetKey, at.value)
 
 			assert.is_true(msn:goal():WS():get(WS.ID.TARGETDEAD).value)
 		end)
@@ -92,8 +92,7 @@ describe("dct.missions.AttackMission", function()
 
 			msn:assign(agent)
 
-			assert.is_not_nil(agent:getFact("mission_intel0"))
-			assert.is_nil(agent:getFact(TARGETKEY))
+			assert.is_not_nil(agent:getFact(TARGETKEY))
 			assert.is_true(goal:relevance(agent) > 0)
 			assert.is_false(msn._retired)
 			assert.is_nil(msn._result)
@@ -123,7 +122,6 @@ describe("dct.missions.AttackMission", function()
 
 			assert.is_true(msn._retired)
 			assert.is_equal(Mission.RESULT.SUCCESS, msn._result)
-			assert.is_nil(agent:getFact("mission_intel0"))
 			assert.is_nil(agent:getFact(TARGETKEY))
 			local done = dones(rec)
 			assert.is_equal(1, #done)

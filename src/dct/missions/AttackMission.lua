@@ -1,13 +1,14 @@
 -- SPDX-License-Identifier: LGPL-3.0
 
 --- AttackMission - concrete Mission subclass for strike missions.
--- The strike is one goal: Attack binds ATTARGET to this mission's
--- injected slot (mission_intel0) and desires TARGETDEAD, and the
--- planner composes the rest - FlytoTarget's move leg, then the
--- terminal employ, Bombing or AttackRunway, band-mates for the same
--- TARGETDEAD symbol discriminated by fact kind at plan time. The
--- mission owns only the goal binding; the fact's own key is never
--- used as the ATTARGET value, keeping the injected-slot contract.
+-- The strike is one goal: Attack binds ATTARGET to the target fact's
+-- own key - the mission injects under `fact:getKey()`, so injection
+-- and the goal's value domain share the fact's global identity - and
+-- desires TARGETDEAD, and the planner composes the rest - FlytoTarget's
+-- move leg, then the terminal employ, Bombing or AttackRunway,
+-- band-mates for the same TARGETDEAD symbol discriminated by fact
+-- kind at plan time. The mission owns only the goal binding; no
+-- private namespace sits between the goal and the fact.
 -- @classmod dct.missions.AttackMission
 
 local class   = require("dcsext.class")

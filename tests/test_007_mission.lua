@@ -141,7 +141,7 @@ describe("dct.missions.Mission", function()
 				seen[name] = order
 			end
 			assert.are.same({ a1 = 1, }, seen)
-			assert.are.equal(fact, agent:getFact("mission_intel0"))
+			assert.are.equal(fact, agent:getFact(fact:getKey()))
 			assert.is_true(hasgoal(agent, g1))
 			assert.are.equal(g1, msn:goal())
 			-- the join notification reached the observer
@@ -175,7 +175,7 @@ describe("dct.missions.Mission", function()
 			-- only that agent loses the injected facts
 			msn:remove(a1)
 			assert.is_false(msn:isMember(a1))
-			assert.is_nil(a1:getFact("mission_intel0"))
+			assert.is_nil(a1:getFact(TARGETKEY))
 			assert.is_false(hasgoal(a1, g1))
 			assert.is_false(msn._retired)
 			assert.are.same({}, dones(rec))
@@ -183,7 +183,7 @@ describe("dct.missions.Mission", function()
 			-- the last agent leaves: abort retires the mission
 			msn:remove(a2)
 			assert.is_false(msn:isMember(a2))
-			assert.is_nil(a2:getFact("mission_intel0"))
+			assert.is_nil(a2:getFact(TARGETKEY))
 			assert.is_false(hasgoal(a2, g1))
 			local d = dones(rec)
 			assert.are.equal(1, #d)
@@ -232,7 +232,7 @@ describe("dct.missions.Mission", function()
 			assert.are.equal(Mission.RESULT.SUCCESS, d[1].result)
 			assert.are.equal(msn, d[1].initiator)
 			-- retirement strips the mission facts and goal
-			assert.is_nil(agent:getFact("mission_intel0"))
+			assert.is_nil(agent:getFact(TARGETKEY))
 			assert.is_false(hasgoal(agent, g1))
 		end)
 
@@ -300,7 +300,7 @@ describe("dct.missions.Mission", function()
 			local a2 = mkagent("a2")
 			msn:assign(a2)
 			assert.is_false(msn:isMember(a2))
-			assert.is_nil(a2:getFact("mission_intel0"))
+			assert.is_nil(a2:getFact(TARGETKEY))
 			assert.are.equal(2, #rec)
 		end)
 
@@ -328,7 +328,7 @@ describe("dct.missions.Mission", function()
 	end)
 
 	describe("fact injection and cleanup", function()
-		it("injects the target then intel under mission keys",
+		it("injects the target then intel under their own keys",
 		function()
 			local msn = mkmission(1)
 			local f1 = mkfact("i1")
@@ -340,13 +340,11 @@ describe("dct.missions.Mission", function()
 
 			msn:assign(agent)
 
-			-- the target takes index 0, intel facts follow in
-			-- insertion order
+			-- every fact lands under its own global identity
 			assert.are.equal(msn:getTarget(),
-				agent:getFact("mission_intel0"))
-			assert.are.equal(f1, agent:getFact("mission_intel1"))
-			assert.are.equal(f2, agent:getFact("mission_intel2"))
-			assert.is_nil(agent:getFact("mission_intel3"))
+				agent:getFact(msn:getTarget():getKey()))
+			assert.are.equal(f1, agent:getFact(f1:getKey()))
+			assert.are.equal(f2, agent:getFact(f2:getKey()))
 		end)
 
 		it("replaces the intel list through setIntelFacts",
@@ -357,41 +355,32 @@ describe("dct.missions.Mission", function()
 			msn:addIntelFact(old1)
 			msn:addIntelFact(old2)
 			local new1 = mkfact("new1")
-			msn:setIntelFacts({ new1, mkfact("new2"), })
+			local new2 = mkfact("new2")
+			msn:setIntelFacts({ new1, new2, })
 			msn._goals = { mkgoal(), }
 			local agent = mkagent("a1")
 
 			msn:assign(agent)
 
-			assert.are.equal(new1,
-				agent:getFact("mission_intel1"))
-			assert.is_not_nil(agent:getFact("mission_intel2"))
+			assert.are.equal(new1, agent:getFact(new1:getKey()))
+			assert.is_not_nil(agent:getFact(new2:getKey()))
 			-- the replaced facts are not injected
-			assert.are_not_equal(old1,
-				agent:getFact("mission_intel1"))
-			assert.is_nil(agent:getFact("mission_intel3"))
+			assert.is_nil(agent:getFact(old1:getKey()))
+			assert.is_nil(agent:getFact(old2:getKey()))
 
 			-- a non-table clears the list entirely
 			msn:setIntelFacts(nil)
 			local bare = mkagent("a2")
 			msn:assign(bare)
-			assert.is_not_nil(bare:getFact("mission_intel0"))
-			assert.is_nil(bare:getFact("mission_intel1"))
-		end)
-
-		it("identifies mission keys with factTest", function()
-			assert.are.equal("mission_intel", Mission.factPrefix)
-			assert.is_true(Mission.factTest(nil, "mission_intel0"))
-			assert.is_true(Mission.factTest(nil, "mission_intel12"))
-			assert.is_false(Mission.factTest(nil, "mission_fuel"))
-			assert.is_false(Mission.factTest(nil, "Group.a1"))
-			assert.is_false(Mission.factTest(nil, 42))
+			assert.is_not_nil(bare:getFact(TARGETKEY))
+			assert.is_nil(bare:getFact(new1:getKey()))
 		end)
 
 		it("deletes only mission-injected facts on removal",
 		function()
 			local msn = mkmission(1)
-			msn:addIntelFact(mkfact("i1"))
+			local intel = mkfact("i1")
+			msn:addIntelFact(intel)
 			msn._goals = { mkgoal(), }
 			local agent = mkagent("a1")
 			-- an agent-owned fact under a non-mission key,
@@ -401,13 +390,13 @@ describe("dct.missions.Mission", function()
 			agent:setFact("ownkey", own)
 			msn:assign(agent)
 
-			assert.is_not_nil(agent:getFact("mission_intel0"))
-			assert.is_not_nil(agent:getFact("mission_intel1"))
+			assert.is_not_nil(agent:getFact(TARGETKEY))
+			assert.is_not_nil(agent:getFact(intel:getKey()))
 
 			msn:remove(agent)
 
-			assert.is_nil(agent:getFact("mission_intel0"))
-			assert.is_nil(agent:getFact("mission_intel1"))
+			assert.is_nil(agent:getFact(TARGETKEY))
+			assert.is_nil(agent:getFact(intel:getKey()))
 			assert.are.equal(own, agent:getFact("ownkey"))
 		end)
 	end)

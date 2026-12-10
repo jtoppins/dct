@@ -18,6 +18,18 @@ local function is_character_fact(fact)
 	return fact ~= nil and fact.type == Fact.TYPES.CHARACTER
 end
 
+--- Return a fact's own memory key, validating it can supply one.
+-- Mission facts are world facts (CharacterFact, ThreatFact): the
+-- key is the fact's global identity, used for both injection and
+-- cleanup scoping.
+-- @param fact fact to key
+-- @return string the fact's own key
+local function fact_key(fact)
+	check.table(fact)
+	check.func(fact.getKey)
+	return fact:getKey()
+end
+
 --- Result codes for Mission completion.
 local RESULT = {
 	["ABORT"]   = 0,
@@ -68,37 +80,18 @@ function Mission:__init(id, targetKey, policy, targetStore)
 	self._deadline   = nil
 	self._armed      = false
 	self._intelFacts = {}
-	self._injectedTargetKey = Mission.factPrefix .. "0"
+	self._injectedTargetKey = fact_key(fact)
 
 	setmetatable(self._children, { __mode = "k", })
 
 	-- instances inherit the class-level result table; do not keep
 	-- their own copy
 	self.RESULT = nil
-	self.factPrefix = nil
-	self.factTest = nil
 end
 
 --- Result constants.
 -- @table Mission.RESULT
 Mission.RESULT = RESULT
-
---- Fact prefix used when injecting mission facts into agents.
-Mission.factPrefix = "mission_intel"
-
---- Identifies mission-injected facts by their key prefix. Follows the
--- fact-test convention used by `Memory.hasFact`/`Memory.deleteFacts`,
--- `bool test(fact, key)`, so it can be passed to those APIs directly.
--- @param _ the fact object, ignored
--- @param key the fact's memory key
--- @return true when the key is a mission fact slot
-function Mission.factTest(_, key)
-	if type(key) == "string" and
-	   string.match(key, Mission.factPrefix) ~= nil then
-		return true
-	end
-	return false
-end
 
 --- Return the mission ID.
 -- @return number mission ID in the range 0..624
@@ -228,21 +221,32 @@ function Mission:setIntelFacts(list)
 	end
 end
 
---- Copy mission facts into an agent's memory.
--- @param agent Agent to receive the facts
-function Mission:copyFacts(agent)
-	local intel = 0
+--- Collect the facts this mission injects: the resolved target, the
+-- intel facts in order, then character facts held in the mission's
+-- own memory.
+-- @param self Mission instance
+-- @return array of facts in injection order
+local function mission_facts(self)
+	local facts = {}
 	if self._target ~= nil then
-		agent:setFact(self._injectedTargetKey, self._target)
-		intel = intel + 1
+		facts[#facts + 1] = self._target
 	end
 	for _, fact in ipairs(self._intelFacts) do
-		agent:setFact(Mission.factPrefix .. intel, fact)
-		intel = intel + 1
+		facts[#facts + 1] = fact
 	end
 	for _, fact in self:iterateFacts(is_character_fact) do
-		agent:setFact(Mission.factPrefix .. intel, fact)
-		intel = intel + 1
+		facts[#facts + 1] = fact
+	end
+	return facts
+end
+
+--- Copy this mission's facts into an agent's memory, each under the
+-- fact's own key (`fact:getKey()`): agent memory is a window into the
+-- global fact space, so re-injection is idempotent.
+-- @param agent Agent to receive the facts
+function Mission:copyFacts(agent)
+	for _, fact in ipairs(mission_facts(self)) do
+		agent:setFact(fact_key(fact), fact)
 	end
 end
 
@@ -285,16 +289,22 @@ end
 --- Remove this mission's injected facts and goal fact from an agent,
 -- then replan it. Shared by agent removal from a live mission and by
 -- retirement, which strips every assigned agent it still holds.
+-- Cleanup deletes exactly this mission's fact-key set - the target,
+-- the intel facts, the mission's own character facts - so foreign
+-- keys (agent-owned facts, other sources) are never touched.
 -- @param self Mission instance
 -- @param name agent name; keys the goal-fact bookkeeping
 -- @param agent Agent to strip
 local function strip_agent(self, name, agent)
-	agent:deleteFacts(Mission.factTest)
+	local keys = {}
+	for _, fact in ipairs(mission_facts(self)) do
+		keys[fact_key(fact)] = true
+	end
 	local gkey = self._agentGoalKeys[name]
+	agent:deleteFacts(function(_, key)
+		return keys[key] == true or key == gkey
+	end)
 	if gkey ~= nil then
-		agent:deleteFacts(function(_, k)
-			return k == gkey
-		end)
 		self._agentGoalKeys[name] = nil
 	end
 	agent:replan()
