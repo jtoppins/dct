@@ -273,13 +273,31 @@ function Mission:assign(agent)
 	end
 
 	agent:replan()
-	self:notify(dct.event.build.missionJoin(self, agent))
+	self:notify(dctevent.build.missionJoin(self, agent))
 
 	local satisfiedGoal = self:goal()
 	if (not self._retired) and satisfiedGoal ~= nil and
 	   self:allAgentsSatisfied(satisfiedGoal) then
 		self:handleGoalComplete({ initiator = satisfiedGoal })
 	end
+end
+
+--- Remove this mission's injected facts and goal fact from an agent,
+-- then replan it. Shared by agent removal from a live mission and by
+-- retirement, which strips every assigned agent it still holds.
+-- @param self Mission instance
+-- @param name agent name; keys the goal-fact bookkeeping
+-- @param agent Agent to strip
+local function strip_agent(self, name, agent)
+	agent:deleteFacts(Mission.factTest)
+	local gkey = self._agentGoalKeys[name]
+	if gkey ~= nil then
+		agent:deleteFacts(function(_, k)
+			return k == gkey
+		end)
+		self._agentGoalKeys[name] = nil
+	end
+	agent:replan()
 end
 
 --- Remove an agent from the mission.
@@ -293,21 +311,20 @@ function Mission:remove(agent)
 		return
 	end
 
-	self:notify(dct.event.build.missionLeave(self, agent))
+	self:notify(dctevent.build.missionLeave(self, agent))
 
 	self._assigned[name] = nil
 	self._agents[name] = nil
 	self._assignedcnt = self._assignedcnt - 1
 
-	agent:deleteFacts(Mission.factTest)
-	local gkey = self._agentGoalKeys[name]
-	if gkey ~= nil then
-		agent:deleteFacts(function(_, k)
-			return k == gkey
-		end)
+	if self._retired then
+		-- retire() already stripped and replanned this agent;
+		-- drop only the stale goal-key bookkeeping so a later
+		-- mission's injected facts are never touched here
 		self._agentGoalKeys[name] = nil
+	else
+		strip_agent(self, name, agent)
 	end
-	agent:replan()
 
 	if (not self._retired) and self._assignedcnt <= 0 then
 		self:abort()
@@ -385,17 +402,10 @@ function Mission:retire(result)
 	end
 	self._retired = true
 	self._result = result
-	self:notify(dct.event.build.missionDone(self, result))
+	self:notify(dctevent.build.missionDone(self, result))
 
 	for name, agent in pairs(self._agents) do
-		agent:deleteFacts(Mission.factTest)
-		local gkey = self._agentGoalKeys[name]
-		if gkey ~= nil then
-			agent:deleteFacts(function(_, k)
-				return k == gkey
-			end)
-		end
-		agent:replan()
+		strip_agent(self, name, agent)
 	end
 end
 

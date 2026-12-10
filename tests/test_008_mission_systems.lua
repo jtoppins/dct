@@ -157,6 +157,18 @@ describe("dct.systems.MissionStore", function()
 		assert.is_nil(store:get(2))
 	end)
 
+	it("detaches its observer when a mission is removed",
+	function()
+		local store = MissionStore()
+		local msn = Mission(1, tkey, {}, tstore)
+
+		store:add(msn)
+		assert.is_not_nil(msn._observers[store])
+
+		store:remove(1)
+		assert.is_nil(msn._observers[store])
+	end)
+
 	it("skips retired missions on add", function()
 		local store = MissionStore()
 		local dead = Mission(1, tkey, {}, tstore)

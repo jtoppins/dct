@@ -303,6 +303,28 @@ describe("dct.missions.Mission", function()
 			assert.is_nil(a2:getFact("mission_intel0"))
 			assert.are.equal(2, #rec)
 		end)
+
+		it("does not re-strip an agent removed after retirement",
+		function()
+			local msn = mkmission(1)
+			msn._goals = { mkgoal(), }
+			local a1 = mkagent("a1")
+			msn:assign(a1)
+			msn:abort()
+			assert.is_true(msn._retired)
+
+			-- retire() already stripped and replanned the agent;
+			-- removal after retirement must not touch it again
+			-- (another mission may have injected its own facts)
+			local df = stub(a1, "deleteFacts")
+			local rp = stub(a1, "replan")
+			msn:remove(a1)
+
+			assert.are.equal(0, #df.calls)
+			assert.are.equal(0, #rp.calls)
+			assert.is_false(msn:isMember(a1))
+			assert.is_nil(msn._agentGoalKeys["a1"])
+		end)
 	end)
 
 	describe("fact injection and cleanup", function()

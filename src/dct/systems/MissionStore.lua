@@ -36,6 +36,13 @@ function MissionStore:remove(missionOrId)
 	else
 		id = missionOrId
 	end
+	local msn = self._missions[id]
+	if msn ~= nil then
+		-- detach the missionDone observer: its closure captures
+		-- the mission, so leaving it attached pins a removed
+		-- mission for the store's lifetime
+		msn:removeObserver(self)
+	end
 	self._missions[id] = nil
 end
 
