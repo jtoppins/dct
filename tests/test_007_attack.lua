@@ -869,6 +869,25 @@ describe("dct.ai.actions.Bombing", function()
 				goal:WS()))
 		end)
 
+		it("stays unplannable when the AMMO fact is absent",
+		function()
+			local agent, _, m =
+				mkstrike(Fact.OBJKIND.UNIT,
+					 Weapon.flag.GuidedBomb)
+			local goal = agent:getPlan():getGoal()
+			assert.is_true(m:checkProceduralPreconditions(
+				goal:WS()))
+
+			-- nothing seeds the AMMO fact until the upstream
+			-- Ammo sensor lands: the gate answers the same
+			-- as an empty-handed agent instead of erroring
+			agent:deleteFacts(function(_, key)
+				return key == Fact.KEYS.AMMO
+			end)
+			assert.is_false(m:checkProceduralPreconditions(
+				goal:WS()))
+		end)
+
 	it("rejects AIRBASE and AGENT kinds at the gate", function()
 		local agent, _, m = mkstrike(Fact.OBJKIND.UNIT,
 					     Weapon.flag.GuidedBomb)

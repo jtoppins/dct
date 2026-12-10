@@ -480,7 +480,9 @@ function Bombing:checkProceduralPreconditions(goal)
 	end
 
 	local ammofact = self.agent:getFact(Fact.KEYS.AMMO)
-	if ammofact.value.value.ag <= 0 then
+	-- nil until the Ammo sensor lands: unplannable, the same
+	-- answer as an empty-handed agent
+	if ammofact == nil or ammofact.value.value.ag <= 0 then
 		return false
 	end
 

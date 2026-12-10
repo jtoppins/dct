@@ -18,7 +18,7 @@
 local class = require("dcsext.class")
 local check = require("dcsext.check")
 local Fact = require("dct.interfaces.Fact")
-local world = require("dcsext.world")
+local dcsworld = require("dcsext.world")
 
 local DEFAULT_TYPE = "Unknown"
 
@@ -105,10 +105,10 @@ local is_alive = {
 		return agent ~= nil and not agent:isDead()
 	end,
 	[Fact.OBJKIND.UNIT] = function(_, name)
-		return world.unit.isAlive(Unit.getByName(name))
+		return dcsworld.unit.isAlive(Unit.getByName(name))
 	end,
 	[Fact.OBJKIND.GROUP] = function(_, name)
-		return world.group.isAlive(Group.getByName(name))
+		return dcsworld.group.isAlive(Group.getByName(name))
 	end,
 	[Fact.OBJKIND.STATIC] = function(_, name)
 		local obj = StaticObject.getByName(name)
