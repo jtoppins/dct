@@ -12,4 +12,8 @@ local _t = {}
 -- @see dct.systems.AgentTracker
 _t.AgentTracker = require(pkgname..".AgentTracker")
 
+--- Thin lookup store for CharacterFacts.
+-- @see dct.systems.TargetStore
+_t.TargetStore = require(pkgname..".TargetStore")
+
 return _t
