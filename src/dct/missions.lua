@@ -16,4 +16,20 @@ _t.Mission = require(pkgname..".Mission")
 -- @see dct.missions.AttackMission
 _t.AttackMission = require(pkgname..".AttackMission")
 
+--- GuardMission concrete Mission subclass.
+-- @see dct.missions.GuardMission
+_t.GuardMission = require(pkgname..".GuardMission")
+
+--- SearchMission concrete Mission subclass.
+-- @see dct.missions.SearchMission
+_t.SearchMission = require(pkgname..".SearchMission")
+
+--- EscortMission concrete Mission subclass.
+-- @see dct.missions.EscortMission
+_t.EscortMission = require(pkgname..".EscortMission")
+
+--- TransportMission concrete Mission subclass.
+-- @see dct.missions.TransportMission
+_t.TransportMission = require(pkgname..".TransportMission")
+
 return _t
