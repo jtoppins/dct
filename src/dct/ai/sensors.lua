@@ -10,6 +10,7 @@
 local Registry = require("dct.ai.Registry")
 local Planning = require("dct.ai.sensors.Planning")
 local Aircraft = require("dct.ai.sensors.Aircraft")
+local Ammo = require("dct.ai.sensors.Ammo")
 local FindTanker = require("dct.ai.sensors.FindTanker")
 local FlightPath = require("dct.ai.sensors.FlightPath")
 
@@ -39,6 +40,10 @@ local function register()
 		name = "FindTanker",
 		factory = FindTanker,
 	})
+	Registry.register(Registry.KIND.SENSOR, {
+		name = "Ammo",
+		factory = Ammo,
+	})
 end
 
 register()
@@ -47,6 +52,7 @@ return {
 	register = register,
 	Planning = Planning,
 	Aircraft = Aircraft,
+	Ammo = Ammo,
 	FlightPath = FlightPath,
 	FindTanker = FindTanker,
 }

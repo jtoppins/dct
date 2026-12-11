@@ -157,6 +157,7 @@ function AgentTracker:buildAgent(grp)
 	end
 
 	agent:addSensor("Aircraft")
+	agent:addSensor("Ammo")
 	agent:addSensor("Planning")
 	if agent:hasAttribute("Air") then
 		agent:addSensor("FlightPath")

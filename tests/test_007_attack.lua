@@ -11,6 +11,7 @@ local Agent  = require("dct.ai.Agent")
 local Registry = require("dct.ai.Registry")
 local dactions = require("dct.ai.actions")
 local dgoals   = require("dct.ai.goals")
+local dsensors = require("dct.ai.sensors")
 local Action   = require("dct.interfaces.Action")
 local CharacterFact = require("dct.objects.CharacterFact")
 local ValueFact     = require("dct.objects.ValueFact")
@@ -126,6 +127,10 @@ local function mkunit(name, opts)
 
 	function u:getLife0()
 		return u._life0
+	end
+
+	function u:getAmmo()
+		return opts.ammo or {}
 	end
 
 	function u:getID()
@@ -449,6 +454,245 @@ describe("dct.interfaces.Fact AGENT resolution", function()
 		}
 		AgentTracker(2):add(fakeagent)
 		assert.is_equal(fakeagent, bare:getObject())
+	end)
+end)
+
+describe("dct.ai.sensors.Ammo", function()
+	local groups_byname
+	local orig_getbyname
+
+	local function findammo(agent)
+		for _, s in ipairs(agent._sensors) do
+			if s.__clsname == "Ammo" then
+				return s
+			end
+		end
+	end
+
+	before_each(function()
+		Registry.reset()
+		dsensors.register()
+		dactions.register()
+		dgoals.register()
+		dcsem.setTime(0)
+		groups_byname = {}
+		orig_getbyname = Group.getByName
+		Group.getByName = function(name)
+			return groups_byname[name]
+		end
+	end)
+
+	after_each(function()
+		Group.getByName = orig_getbyname
+	end)
+
+	it("does not publish during setup (arm-at-end)", function()
+		local agent, grp = mkflyingagent({ mkunit("u1", {
+			inair = true,
+			ammo = { { desc = { category = Weapon.Category.BOMB, },
+				   count = 3, }, },
+		}), })
+		groups_byname[grp._name] = grp
+		agent:addSensor("Ammo")
+		agent:setup()
+		assert.is_nil(agent:getFact(Fact.KEYS.AMMO))
+	end)
+
+	it("publishes the AMMO fact on the first update", function()
+		local agent, grp = mkflyingagent({ mkunit("u1", {
+			inair = true,
+			ammo = { { desc = { category = Weapon.Category.BOMB, },
+				   count = 3, }, },
+		}), })
+		groups_byname[grp._name] = grp
+		agent:addSensor("Ammo")
+		agent:setup()
+		local sensor = findammo(agent)
+		assert.is_true(sensor:update())
+		local fact = agent:getFact(Fact.KEYS.AMMO)
+		assert.is_not_nil(fact)
+		assert.is_equal(3, fact.value.value.ag)
+		assert.is_equal(0, fact.value.value.aa)
+		assert.is_equal(0, fact.value.value.gun)
+	end)
+
+	it("sets the dirty bit on SHOT/SHOOTING_END/TAKEOFF only", function()
+		local agent, grp = mkflyingagent({ mkunit("u1", { inair = true, }), })
+		groups_byname[grp._name] = grp
+		agent:addSensor("Ammo")
+		agent:setup()
+		local sensor = findammo(agent)
+		dcsem.setTime(0)
+		sensor:update()
+		assert.is_false(sensor._dirty)
+
+		sensor:onEvent({ id = world.event.S_EVENT_SHOT })
+		assert.is_true(sensor._dirty)
+		sensor._dirty = false
+		sensor:onEvent({ id = world.event.S_EVENT_SHOOTING_END })
+		assert.is_true(sensor._dirty)
+		sensor._dirty = false
+		sensor:onEvent({ id = world.event.S_EVENT_TAKEOFF })
+		assert.is_true(sensor._dirty)
+		sensor._dirty = false
+		sensor:onEvent({ id = world.event.S_EVENT_LAND })
+		assert.is_false(sensor._dirty)
+	end)
+
+	it("re-reads within 15 s after a dirty event", function()
+		local unit = mkunit("u1", {
+			inair = true,
+			ammo = { { desc = { category = Weapon.Category.BOMB, },
+				   count = 3, }, },
+		})
+		local agent, grp = mkflyingagent({ unit, })
+		groups_byname[grp._name] = grp
+		agent:addSensor("Ammo")
+		agent:setup()
+		local sensor = findammo(agent)
+		dcsem.setTime(0)
+		assert.is_true(sensor:update())
+
+		unit.getAmmo = function()
+			return { { desc = { category = Weapon.Category.BOMB, },
+				   count = 1, }, }
+		end
+		sensor:onEvent({ id = world.event.S_EVENT_SHOT })
+		dcsem.setTime(0)
+		assert.is_false(sensor:update())   -- poll not expired
+		dcsem.setTime(15)
+		assert.is_true(sensor:update())    -- dirty re-read
+		assert.is_equal(1, agent:getFact(Fact.KEYS.AMMO).value.value.ag)
+	end)
+
+	it("refreshes unconditionally after 120 s", function()
+		local unit = mkunit("u1", {
+			inair = true,
+			ammo = { { desc = { category = Weapon.Category.BOMB, },
+				   count = 3, }, },
+		})
+		local agent, grp = mkflyingagent({ unit, })
+		groups_byname[grp._name] = grp
+		agent:addSensor("Ammo")
+		agent:setup()
+		local sensor = findammo(agent)
+		dcsem.setTime(0)
+		assert.is_true(sensor:update())
+
+		unit.getAmmo = function()
+			return { { desc = { category = Weapon.Category.BOMB, },
+				   count = 1, }, }
+		end
+		dcsem.setTime(120)
+		assert.is_true(sensor:update())
+		assert.is_equal(1, agent:getFact(Fact.KEYS.AMMO).value.value.ag)
+	end)
+
+	it("returns true on recompute and false on the cheap exit", function()
+		local agent = mkflyingagent({ mkunit("u1", {
+			inair = true,
+			ammo = {}, }) })
+		agent:addSensor("Ammo")
+		agent:setup()
+		local sensor = findammo(agent)
+		dcsem.setTime(0)
+		assert.is_true(sensor:update())
+		assert.is_false(sensor:update())
+	end)
+
+	it("publishes zero counts for empty stores", function()
+		local agent = mkflyingagent({ mkunit("u1", {
+			inair = true,
+			ammo = {}, }) })
+		agent:addSensor("Ammo")
+		agent:setup()
+		local sensor = findammo(agent)
+		dcsem.setTime(0)
+		sensor:update()
+		local fact = agent:getFact(Fact.KEYS.AMMO)
+		assert.is_not_nil(fact)
+		assert.is_equal(0, fact.value.value.ag)
+		assert.is_equal(0, fact.value.value.aa)
+		assert.is_equal(0, fact.value.value.gun)
+	end)
+
+	it("does not overwrite the fact when ammo state is unknown", function()
+		local unit = mkunit("u1", {
+			inair = true,
+			ammo = { { desc = { category = Weapon.Category.BOMB, },
+				   count = 3, }, },
+		})
+		local agent, grp = mkflyingagent({ unit, })
+		groups_byname[grp._name] = grp
+		agent:addSensor("Ammo")
+		agent:setup()
+		local sensor = findammo(agent)
+		dcsem.setTime(0)
+		assert.is_true(sensor:update())
+		assert.is_equal(3, agent:getFact(Fact.KEYS.AMMO).value.value.ag)
+
+		-- state becomes unknown: no overwrite, no publish, retry armed
+		unit.getAmmo = function() return nil end
+		sensor:onEvent({ id = world.event.S_EVENT_SHOT })
+		dcsem.setTime(15)
+		assert.is_false(sensor:update())
+		assert.is_equal(3, agent:getFact(Fact.KEYS.AMMO).value.value.ag)
+		assert.is_true(sensor._dirty)
+
+		-- state known again: publishes the new count
+		unit.getAmmo = function()
+			return { { desc = { category = Weapon.Category.BOMB, },
+				   count = 1, }, }
+		end
+		dcsem.setTime(30)
+		assert.is_true(sensor:update())
+		assert.is_equal(1, agent:getFact(Fact.KEYS.AMMO).value.value.ag)
+		assert.is_false(sensor._dirty)
+	end)
+
+	it("skips dead units as no ammo without marking unknown", function()
+		local agent, grp = mkflyingagent({ mkunit("u1", {
+			inair = true,
+			exist = false,
+			ammo = { { desc = { category = Weapon.Category.BOMB, },
+				   count = 3, }, },
+		}), })
+		groups_byname[grp._name] = grp
+		agent:addSensor("Ammo")
+		agent:setup()
+		local sensor = findammo(agent)
+		dcsem.setTime(0)
+		-- a non-existent unit is skipped as carrying no ammo by
+		-- AmmoCount:add() (via dcsext.world.unit.isAlive): the
+		-- state stays known, so the fact publishes zero counts
+		-- instead of retrying as unknown
+		assert.is_true(sensor:update())
+		local fact = agent:getFact(Fact.KEYS.AMMO)
+		assert.is_not_nil(fact)
+		assert.is_equal(0, fact.value.value.ag)
+		assert.is_false(sensor._dirty)
+	end)
+
+	it("categorizes SHELL as GUN and AAM as AA", function()
+		local agent, grp = mkflyingagent({ mkunit("u1", {
+			inair = true,
+			ammo = {
+				{ desc = { category = Weapon.Category.SHELL, },
+				  count = 7, },
+				{ desc = { category = Weapon.Category.MISSILE,
+					    missileCategory = Weapon.MissileCategory.AAM, },
+				  count = 2, },
+			}, }) })
+		groups_byname[grp._name] = grp
+		agent:addSensor("Ammo")
+		agent:setup()
+		local sensor = findammo(agent)
+		dcsem.setTime(0)
+		sensor:update()
+		local v = agent:getFact(Fact.KEYS.AMMO).value.value
+		assert.is_equal(7, v.gun)
+		assert.is_equal(2, v.aa)
+		assert.is_equal(0, v.ag)
 	end)
 end)
 

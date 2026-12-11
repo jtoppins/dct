@@ -99,6 +99,10 @@ local function mkunit(name, opts)
 		return u._fuel
 	end
 
+	function u:getAmmo()
+		return opts.ammo or {}
+	end
+
 	function u:isExist()
 		return u._exist
 	end
@@ -4269,6 +4273,8 @@ describe("dct.systems.AgentTracker", function()
 		agent:update()
 		dcsem.setTime(330)
 		agent:update()
+		dcsem.setTime(340)
+		agent:update()
 
 		local plan = agent:getPlan()
 		assert.is_not_nil(plan)
@@ -4359,6 +4365,7 @@ describe("dct.systems.AgentTracker", function()
 		-- goal - the one after it is FlightPath's first pass
 		-- (a recompute for the fresh goal), and the third runs
 		-- Planning's scoring pass
+		agent:update()
 		agent:update()
 		agent:update()
 		agent:update()

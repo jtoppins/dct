@@ -100,6 +100,10 @@ local function mkairunit(name)
 		return 1.0
 	end
 
+	function u:getAmmo()
+		return {}
+	end
+
 	function u:isAlive()
 		return true
 	end
