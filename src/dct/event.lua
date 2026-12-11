@@ -24,6 +24,9 @@ local _event = {}
 _event.ID = {
 	["DCT_EVENT_DEAD"]           = eventID(2),
 	["DCT_EVENT_GOAL_COMPLETE"]  = eventID(6),
+	["DCT_EVENT_MISSION_DONE"]   = eventID(9),
+	["DCT_EVENT_MISSION_JOIN"]   = eventID(10),
+	["DCT_EVENT_MISSION_LEAVE"]  = eventID(11),
 }
 
 _event.build = {}
@@ -48,6 +51,44 @@ function _event.build.goalComplete(goal)
 	local event = {}
 	event.id = _event.ID.DCT_EVENT_GOAL_COMPLETE
 	event.initiator = goal
+	return event
+end
+
+--- Build a mission done event.
+-- @param msn mission sending the event
+-- @param result result code
+-- @return event table
+function _event.build.missionDone(msn, result)
+	check.table(msn)
+	check.number(result)
+	local event = {}
+	event.id = _event.ID.DCT_EVENT_MISSION_DONE
+	event.initiator = msn
+	event.result = result
+	return event
+end
+
+--- Build a mission join event.
+-- @param msn mission
+-- @param member agent that joined
+-- @return event table
+function _event.build.missionJoin(msn, member)
+	local event = {}
+	event.id = _event.ID.DCT_EVENT_MISSION_JOIN
+	event.initiator = msn
+	event.member = member
+	return event
+end
+
+--- Build a mission leave event.
+-- @param msn mission
+-- @param member agent that left
+-- @return event table
+function _event.build.missionLeave(msn, member)
+	local event = {}
+	event.id = _event.ID.DCT_EVENT_MISSION_LEAVE
+	event.initiator = msn
+	event.member = member
 	return event
 end
 

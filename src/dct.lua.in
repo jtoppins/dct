@@ -20,6 +20,7 @@ local libs = {
 	ai         = require(pkgname..".ai"),
 	event      = require(pkgname..".event"),
 	interfaces = require(pkgname..".interfaces"),
+	missions   = require(pkgname..".missions"),
 	objects    = require(pkgname..".objects"),
 	systems    = require(pkgname..".systems"),
 }

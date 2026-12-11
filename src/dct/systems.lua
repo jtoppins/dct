@@ -12,4 +12,12 @@ local _t = {}
 -- @see dct.systems.AgentTracker
 _t.AgentTracker = require(pkgname..".AgentTracker")
 
+--- Thin lookup store for CharacterFacts.
+-- @see dct.systems.TargetStore
+_t.TargetStore = require(pkgname..".TargetStore")
+
+--- Manages Mission lifecycle and dispatches goal completion.
+-- @see dct.systems.MissionStore
+_t.MissionStore = require(pkgname..".MissionStore")
+
 return _t
