@@ -636,4 +636,37 @@ describe("pathfind", function()
 			assert.are.same(6, Fact.TYPES.THREAT)
 		end)
 	end)
+
+	describe("Fact.PATH", function()
+		it("registers the tri-state mark constants", function()
+			-- small integers: the mark must serialize
+			-- with the fact
+			assert.are.same(0, Fact.PATH.OFF)
+			assert.are.same(1, Fact.PATH.ONCE)
+			assert.are.same(2, Fact.PATH.CONTINUOUS)
+		end)
+
+		it("normalizes an unset mark to OFF and round-trips",
+		function()
+			local f = Fact(Fact.TYPES.VALUE)
+
+			-- unset reads as OFF: an unmarked fact is
+			-- indistinguishable from an explicitly off one
+			assert.are.same(Fact.PATH.OFF, f:getPathNeeded())
+
+			f:setPathNeeded(Fact.PATH.ONCE)
+			assert.are.same(Fact.PATH.ONCE,
+					f:getPathNeeded())
+			f:setPathNeeded(Fact.PATH.CONTINUOUS)
+			assert.are.same(Fact.PATH.CONTINUOUS,
+					f:getPathNeeded())
+			f:setPathNeeded(Fact.PATH.OFF)
+			assert.are.same(Fact.PATH.OFF,
+					f:getPathNeeded())
+
+			-- an invalid state is stored as OFF, never thrown
+			f:setPathNeeded(99)
+			assert.are.same(Fact.PATH.OFF, f:getPathNeeded())
+		end)
+	end)
 end)

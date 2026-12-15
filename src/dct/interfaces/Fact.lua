@@ -36,6 +36,18 @@ Fact.TYPES = {
 	["THREAT"]      = 6, -- <position>, <radius>, <obj-name> (ThreatFact)
 }
 
+--- Path-needed mark states: small integers so the mark serializes
+-- with the fact. `ONCE` paths the fact once, then clears the mark;
+-- `CONTINUOUS` keeps a path valid across TTL expiry and
+-- fact-generation bumps. `Fact:getPathNeeded()` normalizes an
+-- unset or invalid mark to `Fact.PATH.OFF`, so an unmarked fact
+-- is indistinguishable from an explicitly off one.
+Fact.PATH = {
+	["OFF"]        = 0, -- do not path this fact
+	["ONCE"]       = 1, -- path it once, then clear the mark
+	["CONTINUOUS"] = 2, -- keep a valid path, revalidate on TTL
+}
+
 --- Unique fact keys that represent data that should only exist
 -- once in the agent's memory
 Fact.KEYS = {
@@ -69,6 +81,7 @@ function Fact:__init(t)
 	self.OBJKIND = nil
 	self.TYPES   = nil
 	self.KEYS    = nil
+	self.PATH    = nil
 end
 
 --- Set an arbitrary member to an Attribute
@@ -211,6 +224,38 @@ end
 
 function Fact:getPath()
 	return self.path
+end
+
+--- Set the fact's path-needed mark: the agent-relative request
+-- stating whether a path to this fact should be computed. The mark
+-- lives on the fact but is only ever changed through
+-- `Agent:markPath`; mutating it directly is a contract violation
+-- (it changes the mark without a generation bump and leaves cached
+-- derivations stale with no error raised).
+-- @param state one of the `Fact.PATH` states; any other value
+--   (including nil) is stored as `Fact.PATH.OFF` - the setter
+--   never throws, so an invalid mark cannot make an unmarked fact
+--   look marked
+-- @return none
+function Fact:setPathNeeded(state)
+	if state == Fact.PATH.ONCE or state == Fact.PATH.CONTINUOUS then
+		self.pathneeded = state
+	else
+		self.pathneeded = Fact.PATH.OFF
+	end
+end
+
+--- Get the fact's path-needed mark. An unset or invalid mark
+-- normalizes to `Fact.PATH.OFF`, so an unmarked fact is
+-- indistinguishable from an explicitly off one.
+-- @return one of the `Fact.PATH` states
+function Fact:getPathNeeded()
+	local state = self.pathneeded
+
+	if state ~= Fact.PATH.ONCE and state ~= Fact.PATH.CONTINUOUS then
+		return Fact.PATH.OFF
+	end
+	return state
 end
 
 return Fact

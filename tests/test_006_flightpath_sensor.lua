@@ -1027,6 +1027,84 @@ describe("dct.ai.sensors.FlightPath", function()
 		assert.is_equal(6, agent:getThreatGen())
 	end)
 
+	it("bumps only the fact-store generation on a mark change",
+	function()
+		local agent = Agent("test", 2)
+
+		-- an absent key is a no-op: nothing to mark, no
+		-- generation bump either
+		agent:markPath("missing", Fact.PATH.ONCE)
+		assert.is_equal(0, agent:getFactGen())
+		assert.is_equal(0, agent:getThreatGen())
+
+		agent:setFact("home-1",
+			      mkhomebase("home-1", 1, 0, -20000))
+		agent:setFact(threatkey("sam-1"),
+			      mkthreat("sam-1", 7000, 0, 3000))
+		assert.is_equal(2, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- a changed mark bumps the fact-store counter only:
+		-- a mark never changes the obstacle set
+		agent:markPath("home-1", Fact.PATH.ONCE)
+		assert.is_equal(3, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- the candidate-list cache keys on that generation:
+		-- re-marking the unchanged state must hand back the
+		-- cached list - no rebuild, no cache churn
+		local sensor = FlightPath(agent)
+		local cands = sensor:_getcands()
+		agent:markPath("home-1", Fact.PATH.ONCE)
+		assert.is_equal(3, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+		assert.is_true(cands == sensor:_getcands())
+
+		-- marking an unmarked fact OFF reads as unchanged
+		-- (unset normalizes to OFF): also a no-op
+		agent:markPath(threatkey("sam-1"), Fact.PATH.OFF)
+		assert.is_equal(3, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- a mark change on a THREAT fact still leaves the
+		-- threat counter alone: the obstacle set is intact,
+		-- so the candidate list rebuilds on the fact
+		-- generation without repricing the lattice
+		agent:markPath(threatkey("sam-1"),
+			       Fact.PATH.CONTINUOUS)
+		assert.is_equal(4, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+		assert.is_true(cands ~= sensor:_getcands())
+	end)
+
+	it("invalidates caches through touchFact", function()
+		local agent = Agent("test", 2)
+		agent:setFact("home-1",
+			      mkhomebase("home-1", 1, 0, -20000))
+		agent:setFact(threatkey("sam-1"),
+			      mkthreat("sam-1", 7000, 0, 3000))
+		assert.is_equal(2, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- an absent key is a no-op, like a deleteFacts
+		-- match that deletes nothing
+		agent:touchFact("missing")
+		assert.is_equal(2, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- an in-place update of a non-threat bumps the
+		-- fact-store counter only
+		agent:touchFact("home-1")
+		assert.is_equal(3, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- a THREAT fact's in-place update bumps both: the
+		-- obstacle set changed shape
+		agent:touchFact(threatkey("sam-1"))
+		assert.is_equal(4, agent:getFactGen())
+		assert.is_equal(2, agent:getThreatGen())
+	end)
+
 	it("rebuilds the threat signature only on a threat write",
 	function()
 		local agent = mkfixture()
