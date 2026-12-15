@@ -638,12 +638,13 @@ describe("pathfind", function()
 	end)
 
 	describe("Fact.PATH", function()
-		it("registers the tri-state mark constants", function()
+		it("registers the mark-state constants", function()
 			-- small integers: the mark must serialize
 			-- with the fact
 			assert.are.same(0, Fact.PATH.OFF)
 			assert.are.same(1, Fact.PATH.ONCE)
 			assert.are.same(2, Fact.PATH.CONTINUOUS)
+			assert.are.same(3, Fact.PATH.NOW)
 		end)
 
 		it("normalizes an unset mark to OFF and round-trips",
@@ -659,6 +660,9 @@ describe("pathfind", function()
 					f:getPathNeeded())
 			f:setPathNeeded(Fact.PATH.CONTINUOUS)
 			assert.are.same(Fact.PATH.CONTINUOUS,
+					f:getPathNeeded())
+			f:setPathNeeded(Fact.PATH.NOW)
+			assert.are.same(Fact.PATH.NOW,
 					f:getPathNeeded())
 			f:setPathNeeded(Fact.PATH.OFF)
 			assert.are.same(Fact.PATH.OFF,

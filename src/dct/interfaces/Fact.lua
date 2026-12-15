@@ -39,13 +39,18 @@ Fact.TYPES = {
 --- Path-needed mark states: small integers so the mark serializes
 -- with the fact. `ONCE` paths the fact once, then clears the mark;
 -- `CONTINUOUS` keeps a path valid across TTL expiry and
--- fact-generation bumps. `Fact:getPathNeeded()` normalizes an
--- unset or invalid mark to `Fact.PATH.OFF`, so an unmarked fact
--- is indistinguishable from an explicitly off one.
+-- fact-generation bumps; `NOW` is the agent's current objective -
+-- serviced before every other marked fact, and set only by
+-- adoption (`FlightPath:onReplan`), which demotes the previously
+-- tracked destination, so exactly one fact per agent carries it.
+-- Sensors and missions must never mark `NOW`. `Fact:getPathNeeded()`
+-- normalizes an unset or invalid mark to `Fact.PATH.OFF`, so an
+-- unmarked fact is indistinguishable from an explicitly off one.
 Fact.PATH = {
 	["OFF"]        = 0, -- do not path this fact
 	["ONCE"]       = 1, -- path it once, then clear the mark
 	["CONTINUOUS"] = 2, -- keep a valid path, revalidate on TTL
+	["NOW"]        = 3, -- current objective, serviced first
 }
 
 --- Unique fact keys that represent data that should only exist
@@ -238,7 +243,8 @@ end
 --   look marked
 -- @return none
 function Fact:setPathNeeded(state)
-	if state == Fact.PATH.ONCE or state == Fact.PATH.CONTINUOUS then
+	if state == Fact.PATH.ONCE or state == Fact.PATH.CONTINUOUS or
+	   state == Fact.PATH.NOW then
 		self.pathneeded = state
 	else
 		self.pathneeded = Fact.PATH.OFF
@@ -252,7 +258,8 @@ end
 function Fact:getPathNeeded()
 	local state = self.pathneeded
 
-	if state ~= Fact.PATH.ONCE and state ~= Fact.PATH.CONTINUOUS then
+	if state ~= Fact.PATH.ONCE and state ~= Fact.PATH.CONTINUOUS and
+	   state ~= Fact.PATH.NOW then
 		return Fact.PATH.OFF
 	end
 	return state
