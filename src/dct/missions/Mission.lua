@@ -240,17 +240,32 @@ local function mission_facts(self)
 	return facts
 end
 
---- Copy this mission's facts into an agent's memory, each under the
--- fact's own key (`fact:getKey()`): agent memory is a window into the
--- global fact space, so re-injection is idempotent.
+--- Copy this mission's facts into an agent's memory as private
+-- per-agent snapshots, each under the fact's own key
+-- (`fact:getKey()`): agent memory is what this agent knows, not a
+-- window into the global fact space. Each fact is injected as a
+-- `Fact:copy()` clone, and only when the key is absent -
+-- first-inject-wins, so re-injection never clobbers the agent's
+-- copy or the marks and routes it carries. On shared fact objects
+-- two agents assigned to the same mission would overwrite each
+-- other's agent-relative state (marks, paths), so that state lives
+-- on the private copies instead.
 -- @param agent Agent to receive the facts
 function Mission:copyFacts(agent)
 	for _, fact in ipairs(mission_facts(self)) do
-		agent:setFact(fact_key(fact), fact)
+		local key = fact_key(fact)
+		if agent:getFact(key) == nil then
+			agent:setFact(key, fact:copy())
+		end
 	end
 end
 
---- Assign an agent to the mission.
+--- Assign an agent to the mission. The mission marks the injected
+-- target copy `Fact.PATH.CONTINUOUS` right after `copyFacts` (only
+-- the target - the intel and character copies `copyFacts` injects
+-- stay unmarked, keeping the bound honest). Retirement needs no
+-- `Fact.PATH.OFF` call: `strip_agent` deletes this mission's key
+-- set, and the copy - mark and route - dies with it.
 -- @param agent Agent to assign
 function Mission:assign(agent)
 	if self._retired then
@@ -269,6 +284,7 @@ function Mission:assign(agent)
 	self._agents[name] = agent
 
 	self:copyFacts(agent)
+	agent:markPath(self._injectedTargetKey, Fact.PATH.CONTINUOUS)
 
 	local cur = self:goal()
 	if cur ~= nil then

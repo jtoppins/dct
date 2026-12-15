@@ -447,6 +447,15 @@ end
 --- cache derived views - the threat signature, the sorted candidate
 --- list - against these counters and rebuild only on a bump, so an
 --- external writer invalidates the cache on the very next read.
+---
+--- This is one of the Agent's four fact write paths - `setFact`,
+--- `deleteFacts`, `deleteAllFacts` and `touchFact` - with
+--- `markPath` covering mark-only changes; they are the only
+--- sanctioned way to mutate facts held in memory. Mutating a fact
+--- directly (e.g. a mark written through `fact:setPathNeeded`)
+--- without going through these methods is a contract violation:
+--- it changes the fact without the generation bump, leaving every
+--- cached derivation stale with no error raised.
 -- @param key [any] value, if nil a key is generated
 -- @param fact [table] the fact object to store
 -- @return [any] the key where the fact was stored
@@ -499,6 +508,53 @@ function Agent:deleteAllFacts()
 
 	self._factgen = self._factgen + 1
 	if hadthreat then
+		self._threatgen = self._threatgen + 1
+	end
+end
+
+--- Set the path-needed mark on the fact stored under `key`,
+--- bumping the fact-store generation counter only when the mark
+--- changes. A mark never changes the obstacle set, so the threat
+--- generation is never touched here. Two cases are no-ops with no
+--- generation bump at all: an absent key, and a state equal to the
+--- mark the fact already carries - idempotent re-marking by
+--- periodic sensors never churns the candidate-list cache. `state`
+--- follows `Fact:setPathNeeded`: any value outside the
+--- `Fact.PATH` group counts as `Fact.PATH.OFF`.
+-- @param key [any] key of the fact to mark
+-- @param state [int] desired mark state from the Fact.PATH group
+-- @return none
+function Agent:markPath(key, state)
+	local fact = self:getFact(key)
+
+	if fact == nil then
+		return
+	end
+	local prev = fact:getPathNeeded()
+	fact:setPathNeeded(state)
+	if fact:getPathNeeded() ~= prev then
+		self._factgen = self._factgen + 1
+	end
+end
+
+--- Bump the generation counters for an in-place update of the
+--- fact stored under `key` - the general invalidator for a fact
+--- mutated without being replaced through `setFact`: the
+--- fact-store counter always, the threat counter only when the
+--- touched fact is a THREAT, since only a threat changes the
+--- obstacle signature. An absent key is a no-op that bumps
+--- nothing - consistent with `deleteFacts` matching nothing - and
+--- never creates a fact (`setFact` does that).
+-- @param key [any] key of the fact updated in place
+-- @return none
+function Agent:touchFact(key)
+	local fact = self:getFact(key)
+
+	if fact == nil then
+		return
+	end
+	self._factgen = self._factgen + 1
+	if is_threat_fact(fact) then
 		self._threatgen = self._threatgen + 1
 	end
 end

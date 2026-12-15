@@ -1124,6 +1124,105 @@ describe("dct.ai.sensors.Aircraft", function()
 			       agent:getDescKey("desc").fuelMassMax)
 	end)
 
+	it("marks the primary homebase CONTINUOUS, the divert OFF",
+	function()
+		-- the harness seeds the two closest coalition
+		-- airbases: the 10km base (confidence 1) is the
+		-- primary, the 20km base (confidence 0) the divert
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { inair = true, }),
+		})
+		groups_byname["alpha"] = grp
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+		agent:update()
+
+		local primary, pkey = utils.find_best_fact(agent,
+			utils.is_homebase_fact, utils.max_obj_confidence)
+		assert.is_not_nil(primary)
+		assert.is_equal(Fact.PATH.CONTINUOUS,
+				primary:getPathNeeded())
+		for key, fact in agent:iterateFacts(
+			utils.is_homebase_fact) do
+			if key ~= pkey then
+				assert.is_equal(Fact.PATH.OFF,
+						fact:getPathNeeded())
+			end
+		end
+	end)
+
+	it("promotes the divert when the primary homebase dies",
+	function()
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { inair = true, }),
+		})
+		groups_byname["alpha"] = grp
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+		agent:update()
+
+		local _, pkey = utils.find_best_fact(agent,
+			utils.is_homebase_fact, utils.max_obj_confidence)
+		local dkey
+		for key in agent:iterateFacts(utils.is_homebase_fact) do
+			if key ~= pkey then
+				dkey = key
+			end
+		end
+		assert.is_not_nil(dkey)
+		assert.is_equal(Fact.PATH.OFF,
+				agent:getFact(dkey):getPathNeeded())
+
+		-- the deletion path is deleteFacts: the fact - mark
+		-- included - dies and the generation bump
+		-- invalidates every cached derivation over memory
+		local gen = agent:getFactGen()
+		local deleted = agent:deleteFacts(
+			function(_, key)
+				return key == pkey
+			end)
+		assert.is_not_nil(deleted[pkey])
+		assert.is_true(agent:getFactGen() > gen)
+
+		-- the next cadence pass promotes the divert
+		dcsem.setTime(300)
+		agent:update()
+		assert.is_equal(Fact.PATH.CONTINUOUS,
+				agent:getFact(dkey):getPathNeeded())
+	end)
+
+	it("re-marks the primary idempotently with no churn",
+	function()
+		local grp = mkgroup("alpha", 2, {
+			mkunit("u1", { inair = true, }),
+		})
+		groups_byname["alpha"] = grp
+		dcsem.setTime(0)
+		local agent = mkairagent(grp)
+		agent:update()
+
+		local _, pkey = utils.find_best_fact(agent,
+			utils.is_homebase_fact, utils.max_obj_confidence)
+		assert.is_equal(Fact.PATH.CONTINUOUS,
+			agent:getFact(pkey):getPathNeeded())
+
+		-- an idempotent re-mark of the same state bumps
+		-- nothing: the no-op contract the pass relies on
+		local gen = agent:getFactGen()
+		agent:markPath(pkey, Fact.PATH.CONTINUOUS)
+		assert.is_equal(gen, agent:getFactGen())
+
+		-- a steady-state cadence pass re-asserts the mark
+		-- with no churn: its generation delta is exactly the
+		-- pass's two fact rewrites (fuel, bingo) - the
+		-- homebase re-mark contributes nothing
+		dcsem.setTime(300)
+		agent:update()
+		assert.is_equal(Fact.PATH.CONTINUOUS,
+			agent:getFact(pkey):getPathNeeded())
+		assert.is_equal(gen + 2, agent:getFactGen())
+	end)
+
 	it("seeds cruisealt and climbrate from the desc table", function()
 		-- afterburning type: the conservative 10000 ft/min
 		-- climb, never the book VyMax; the cruise altitude is
@@ -1719,6 +1818,91 @@ describe("dct.ai.sensors.FindTanker", function()
 		assert.is_equal(1, #goals)
 		assert.is_equal(agentkey("tanker-near"),
 			goals[1]:WS():get(WS.ID.ATTARGET).value)
+	end)
+
+	it("marks the composed tanker fact CONTINUOUS", function()
+		mktankeragent("tanker-1", 5000)
+		providers = {
+			mkserviceunit("tanker-1", {
+				z = 10000, inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkreceiver({
+			mkunit("r1", { fuel = 0.5, inair = true, }),
+		})
+		-- a foreign mark of the shape Mission:assign leaves
+		-- on its target clone must survive composition
+		-- untouched - the mission's target marking (Wave 1)
+		-- is unaffected by the sensor's own mark
+		agent:setFact("msn.target", Fact(Fact.TYPES.CHARACTER))
+		agent:markPath("msn.target", Fact.PATH.CONTINUOUS)
+
+		agent:update()
+
+		local fact = agent:getFact(agentkey("tanker-1"))
+		assert.is_not_nil(fact)
+		assert.is_equal(Fact.PATH.CONTINUOUS,
+				fact:getPathNeeded())
+		assert.is_equal(Fact.PATH.CONTINUOUS,
+			agent:getFact("msn.target"):getPathNeeded())
+	end)
+
+	it("retires the marked tanker fact when the pin changes",
+	function()
+		mktankeragent("tanker-1", 5000)
+		mktankeragent("tanker-2", 5000)
+		providers = {
+			mkserviceunit("tanker-1", {
+				z = 10000, inair = true, }),
+			mkserviceunit("tanker-2", {
+				z = 50000, inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkrefuelreceiver()
+		local oldkey = agentkey("tanker-1")
+		assert.is_equal(Fact.PATH.CONTINUOUS,
+			agent:getFact(oldkey):getPathNeeded())
+
+		-- the pinned tanker leaves the service list: retire
+		-- deletes its character fact - mark included - before
+		-- the replacement composes, so there is no demotion
+		-- call to write and no stale mark outlives the fact
+		providers = {
+			mkserviceunit("tanker-2", {
+				z = 50000, inair = true, }),
+		}
+		dcsem.setTime(600)
+		agent._sensors[1]:update()
+
+		assert.is_nil(agent:getFact(oldkey))
+		assert.is_equal(Fact.PATH.CONTINUOUS,
+			agent:getFact(agentkey("tanker-2"))
+				:getPathNeeded())
+	end)
+
+	it("re-asserts the pinned tanker's mark on each expiry",
+	function()
+		mktankeragent("tanker-1", 5000)
+		providers = {
+			mkserviceunit("tanker-1", {
+				z = 10000, inair = true, }),
+		}
+
+		dcsem.setTime(0)
+		local agent = mkrefuelreceiver()
+		local key = agentkey("tanker-1")
+
+		-- an adoption cycle demoted the pinned fact (the
+		-- escape hatch clears the old mark on plan change);
+		-- the next expiry restores the invariant
+		agent:markPath(key, Fact.PATH.OFF)
+		dcsem.setTime(600)
+		agent._sensors[1]:update()
+
+		assert.is_equal(Fact.PATH.CONTINUOUS,
+			agent:getFact(key):getPathNeeded())
 	end)
 
 	it("skips dry, grounded, dead, and player tankers", function()

@@ -32,6 +32,10 @@ _t.utils = require(pkgname..".utils")
 -- @see dct.ai.pathfind
 _t.pathfind = require(pkgname..".pathfind")
 
+--- Content-keyed path service over the route geometry.
+-- @see dct.ai.pathservice
+_t.pathservice = require(pkgname..".pathservice")
+
 --- Built-in Action components; auto-registers with the global Registry.
 -- @see dct.ai.actions
 _t.actions = require(pkgname..".actions")

@@ -26,6 +26,12 @@ local EventHandler = require("dcsext.interfaces.EventHandler")
 --    Same as spawn() except in reverse.
 -- void  despawnPost()
 --    Same as spawnPost().
+-- void  onReplan()
+--    Called synchronously from Agent:replan(), after the current
+--    plan has been cleared and before the caller adopts a
+--    replacement; sensors drop or re-key plan-scoped state here.
+--    FlightPath uses it to demote the previous adoption's PATH.NOW
+--    mark (see dct.ai.sensors.FlightPath:onReplan).
 local Sensor = class("Sensor", EventHandler)
 
 --- add __lt handler for Sensors so they can be ordered correctly,

@@ -12,9 +12,11 @@ local CharacterFact = require("dct.objects.CharacterFact")
 local ThreatFact = require("dct.objects.ThreatFact")
 local ValueFact  = require("dct.objects.ValueFact")
 local FlightPath = require("dct.ai.sensors.FlightPath")
+local pathservice = require("dct.ai.pathservice")
 local Agent      = require("dct.ai.Agent")
 
 local TTL = 300 -- matches the sensor's TTL constant
+local REVALIDATE = 60 -- matches the sensor's revalidation default
 local MARGIN = 2778 -- matches the sensor's margin constant
 
 -- mirrors the real Agent's fact-store threat test: the generation
@@ -89,6 +91,22 @@ local function mkagent(x, z)
 		self._factgen = self._factgen + 1
 		if hadthreat then
 			self._threatgen = self._threatgen + 1
+		end
+	end
+
+	-- mirrors the real Agent's markPath: no-op on an absent key
+	-- or an unchanged mark, a fact-store generation bump on a
+	-- mark change only (a mark never changes the obstacle set)
+	function agent:markPath(key, state)
+		local fact = self._memory[key]
+
+		if fact == nil then
+			return
+		end
+		local prev = fact:getPathNeeded()
+		fact:setPathNeeded(state)
+		if fact:getPathNeeded() ~= prev then
+			self._factgen = self._factgen + 1
 		end
 	end
 
@@ -201,7 +219,61 @@ local function mkfixture()
 		      mkthreat("sam-1", 7000, 0, 3000))
 	agent:setFact(threatkey("sam-2"),
 		      mkthreat("sam-2", 10000, -10000, 4000))
+	-- the fixture's two destinations are marked candidates: the
+	-- standing state the marker invariants (mission assign,
+	-- sensor marks, adoption) establish in production. Threats
+	-- stay unmarked - obstacles, never candidates
+	agent:markPath("home-1", Fact.PATH.CONTINUOUS)
+	agent:markPath(charkey("tanker-1"), Fact.PATH.CONTINUOUS)
 	return agent
+end
+
+-- Forced route failures: the geometry module's graph is connected
+-- by construction, so a nil route can only be induced at the service
+-- seam the sensor calls. The wrapper refuses a leg whose terminal
+-- sits at the blocked position, counts those attempts, and defers
+-- every other search to the real service; it is restored in
+-- after_each so a failure mid-test cannot leak the patch into later
+-- execution.
+local saved_route
+local blocked_pos
+local route_attempts
+
+local function same_pos(a, b)
+	return a ~= nil and b ~= nil and a.x == b.x and a.z == b.z
+end
+
+local function blockroutes(pos)
+	if saved_route == nil then
+		saved_route = pathservice.route
+		pathservice.route = function(origin, dest, obstacles,
+					     opts)
+			if same_pos(dest, blocked_pos) then
+				route_attempts = route_attempts + 1
+				return nil
+			end
+			return saved_route(origin, dest, obstacles,
+					   opts)
+		end
+	end
+	blocked_pos = pos
+end
+
+local function unblockroutes()
+	blocked_pos = nil
+end
+
+--- Count the facts carrying the PATH.NOW mark: the single-NOW
+--- invariant asserts exactly one after an adoption.
+local function count_now(agent)
+	local n = 0
+
+	for _, fact in agent:iterateFacts() do
+		if fact:getPathNeeded() == Fact.PATH.NOW then
+			n = n + 1
+		end
+	end
+	return n
 end
 
 --- Minimum clearance of a tagged-points polyline against a threat
@@ -249,6 +321,17 @@ describe("dct.ai.sensors.FlightPath", function()
 
 	before_each(function()
 		dcsem.setTime(0)
+		saved_route = nil
+		blocked_pos = nil
+		route_attempts = 0
+	end)
+
+	after_each(function()
+		if saved_route ~= nil then
+			pathservice.route = saved_route
+			saved_route = nil
+		end
+		blocked_pos = nil
 	end)
 
 	it("runs at order 40", function()
@@ -368,6 +451,7 @@ describe("dct.ai.sensors.FlightPath", function()
 			      mkchar("tanker-1", 20000, 0))
 		agent:setFact(threatkey("sam-1"),
 			      mkthreat("sam-1", 10000, 0, 3000))
+		agent:markPath(charkey("tanker-1"), Fact.PATH.CONTINUOUS)
 
 		-- the threat fact is an obstacle, not a candidate: the
 		-- path runs to the tanker and avoids the ring
@@ -379,9 +463,10 @@ describe("dct.ai.sensors.FlightPath", function()
 		assert.is_not_nil(agent:getFact(charkey("tanker-1")).path)
 	end)
 
-	it("fingerprints threats by memory name and position", function()
+	it("fingerprints threats by position and radius", function()
 		local agent = mkagent()
 		agent:setFact("dest-1", mknode("dest-1", 20000, 0))
+		agent:markPath("dest-1", Fact.PATH.CONTINUOUS)
 		agent:setFact(threatkey("dup"),
 			      mkthreat("dup", 10000, 0, 3000))
 		agent:setFact("threat:Unit.dup",
@@ -394,13 +479,15 @@ describe("dct.ai.sensors.FlightPath", function()
 		ramp(sensor)
 		local sig = agent:getFact("dest-1").path.sig
 
-		-- the memory name (the fact's getName) leads each entry
-		-- and the position's standard representation follows;
-		-- a same-named Group and Unit threat coexist
+		-- the geometric fingerprint: the position's standard
+		-- representation beside the radius leads each entry;
+		-- memory keys are deliberately not part of it, so a
+		-- same-named Group and Unit threat coexist as two
+		-- geometry entries
 		assert.is_not_nil(string.find(sig,
-			"threat:Group.dup|(10000, 0, 0)|3000", 1, true))
+			"(10000, 0, 0)|3000", 1, true))
 		assert.is_not_nil(string.find(sig,
-			"threat:Unit.dup|(12000, 0, 4000)|2000", 1, true))
+			"(12000, 0, 4000)|2000", 1, true))
 	end)
 
 	it("serves pathless candidates one per tick", function()
@@ -413,6 +500,10 @@ describe("dct.ai.sensors.FlightPath", function()
 			      mkchar("tanker-2", 25000, 5000))
 		agent:setFact(charkey("tanker-3"),
 			      mkchar("tanker-3", 22000, -8000))
+		agent:markPath(charkey("tanker-2"),
+			       Fact.PATH.CONTINUOUS)
+		agent:markPath(charkey("tanker-3"),
+			       Fact.PATH.CONTINUOUS)
 
 		-- one recompute per tick: tanker-2 first in key order
 		assert.is_true(sensor:update())
@@ -618,6 +709,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		-- identity flips
 		agent:setFact("home-2", mkhomebase("home-2", 1,
 						   40000, -20000))
+		agent:markPath("home-2", Fact.PATH.CONTINUOUS)
 		assert.is_true(sensor:update())
 		agent._memory["home-1"] = nil
 
@@ -698,6 +790,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		-- anchor - no routeless outcome, no free egress
 		local agent = mkagent(2500, 0)
 		agent:setFact("dest-1", mknode("dest-1", 30000, 0))
+		agent:markPath("dest-1", Fact.PATH.CONTINUOUS)
 		agent:setFact(threatkey("pa"), mkthreat("pa", 0, 0, 3000))
 		agent:setFact(threatkey("pb"),
 			      mkthreat("pb", 6000, 0, 3000))
@@ -719,6 +812,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		-- rather than feasibility
 		local agent = mkagent()
 		agent:setFact("dest-1", mknode("dest-1", 30000, 0))
+		agent:markPath("dest-1", Fact.PATH.CONTINUOUS)
 		agent:setFact(threatkey("pa"),
 			      mkthreat("pa", 7000, 0, 3422))
 		agent:setFact(threatkey("pb"),
@@ -748,6 +842,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		-- changes nothing, because the rule it tuned is gone
 		local agent = mkagent()
 		agent:setFact("dest-1", mknode("dest-1", 20000, 0))
+		agent:markPath("dest-1", Fact.PATH.CONTINUOUS)
 		agent:setFact(threatkey("sam-9"),
 			      mkthreat("sam-9", 13000, 0, 6000))
 
@@ -1025,6 +1120,84 @@ describe("dct.ai.sensors.FlightPath", function()
 		assert.is_equal(6, agent:getThreatGen())
 	end)
 
+	it("bumps only the fact-store generation on a mark change",
+	function()
+		local agent = Agent("test", 2)
+
+		-- an absent key is a no-op: nothing to mark, no
+		-- generation bump either
+		agent:markPath("missing", Fact.PATH.ONCE)
+		assert.is_equal(0, agent:getFactGen())
+		assert.is_equal(0, agent:getThreatGen())
+
+		agent:setFact("home-1",
+			      mkhomebase("home-1", 1, 0, -20000))
+		agent:setFact(threatkey("sam-1"),
+			      mkthreat("sam-1", 7000, 0, 3000))
+		assert.is_equal(2, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- a changed mark bumps the fact-store counter only:
+		-- a mark never changes the obstacle set
+		agent:markPath("home-1", Fact.PATH.ONCE)
+		assert.is_equal(3, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- the candidate-list cache keys on that generation:
+		-- re-marking the unchanged state must hand back the
+		-- cached list - no rebuild, no cache churn
+		local sensor = FlightPath(agent)
+		local cands = sensor:_getcands()
+		agent:markPath("home-1", Fact.PATH.ONCE)
+		assert.is_equal(3, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+		assert.is_true(cands == sensor:_getcands())
+
+		-- marking an unmarked fact OFF reads as unchanged
+		-- (unset normalizes to OFF): also a no-op
+		agent:markPath(threatkey("sam-1"), Fact.PATH.OFF)
+		assert.is_equal(3, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- a mark change on a THREAT fact still leaves the
+		-- threat counter alone: the obstacle set is intact,
+		-- so the candidate list rebuilds on the fact
+		-- generation without repricing the lattice
+		agent:markPath(threatkey("sam-1"),
+			       Fact.PATH.CONTINUOUS)
+		assert.is_equal(4, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+		assert.is_true(cands ~= sensor:_getcands())
+	end)
+
+	it("invalidates caches through touchFact", function()
+		local agent = Agent("test", 2)
+		agent:setFact("home-1",
+			      mkhomebase("home-1", 1, 0, -20000))
+		agent:setFact(threatkey("sam-1"),
+			      mkthreat("sam-1", 7000, 0, 3000))
+		assert.is_equal(2, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- an absent key is a no-op, like a deleteFacts
+		-- match that deletes nothing
+		agent:touchFact("missing")
+		assert.is_equal(2, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- an in-place update of a non-threat bumps the
+		-- fact-store counter only
+		agent:touchFact("home-1")
+		assert.is_equal(3, agent:getFactGen())
+		assert.is_equal(1, agent:getThreatGen())
+
+		-- a THREAT fact's in-place update bumps both: the
+		-- obstacle set changed shape
+		agent:touchFact(threatkey("sam-1"))
+		assert.is_equal(4, agent:getFactGen())
+		assert.is_equal(2, agent:getThreatGen())
+	end)
+
 	it("rebuilds the threat signature only on a threat write",
 	function()
 		local agent = mkfixture()
@@ -1170,5 +1343,517 @@ describe("dct.ai.sensors.FlightPath", function()
 		local home4, homekey4 = sensor:_getbesthome()
 		assert.is_nil(home4)
 		assert.is_nil(homekey4)
+	end)
+
+	it("never paths an unmarked fact - the predicate is mark-driven",
+	function()
+		local agent = mkagent()
+		agent:setFact("dest-1", mknode("dest-1", 20000, 0))
+		agent:setFact(charkey("tanker-1"),
+			      mkchar("tanker-1", 15000, 5000))
+		agent:setFact(threatkey("sam-1"),
+			      mkthreat("sam-1", 7000, 0, 3000))
+		agent:setFact(Fact.KEYS.FUEL, ValueFact(50, 1))
+
+		-- the accessor normalizes an unset mark to OFF, and
+		-- the predicate reads only that: no class exception
+		-- makes an unmarked fact a candidate
+		assert.is_equal(Fact.PATH.OFF,
+			agent:getFact("dest-1"):getPathNeeded())
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		assert.is_false(sensor:update())
+		assert.is_nil(agent:getFact("dest-1").path)
+		assert.is_nil(agent:getFact(charkey("tanker-1")).path)
+
+		-- a mark on an obstacle or a value fact stays inert:
+		-- type membership gates candidacy, never the mark alone
+		agent:markPath(threatkey("sam-1"),
+			       Fact.PATH.CONTINUOUS)
+		agent:markPath(Fact.KEYS.FUEL, Fact.PATH.CONTINUOUS)
+		assert.is_false(sensor:update())
+		assert.is_nil(agent:getFact(threatkey("sam-1")).path)
+		assert.is_nil(agent:getFact(Fact.KEYS.FUEL).path)
+
+		-- marking a Node fact makes it a candidate on the
+		-- very next pass; the unmarked character fact stays
+		-- pathless forever
+		agent:markPath("dest-1", Fact.PATH.CONTINUOUS)
+		assert.is_true(sensor:update())
+		assert.is_not_nil(agent:getFact("dest-1").path)
+		assert.is_nil(agent:getFact(charkey("tanker-1")).path)
+	end)
+
+	it("paths a PATH_ONCE fact exactly once, then clears the mark",
+	function()
+		local agent = mkagent()
+		agent:setFact("dest-1", mknode("dest-1", 20000, 0))
+		agent:markPath("dest-1", Fact.PATH.ONCE)
+
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		-- the fast lane serves it and the successful
+		-- recompute clears the mark through the Agent
+		assert.is_true(sensor:update())
+		local dest = agent:getFact("dest-1")
+		assert.is_not_nil(dest.path)
+		assert.is_equal(Fact.PATH.OFF, dest:getPathNeeded())
+
+		-- nothing left to serve: the cleared mark does not
+		-- re-request the fact
+		assert.is_false(sensor:update())
+	end)
+
+	it("keeps a PATH_ONCE mark on a nil recompute and retries it",
+	function()
+		local agent = mkagent()
+		agent:setFact("dest-1", mknode("dest-1", 20000, 0))
+		agent:markPath("dest-1", Fact.PATH.ONCE)
+		blockroutes(agent:getFact("dest-1"):getPosition())
+
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		-- the search fails: the entry stays pathless and the
+		-- mark - the pending request - survives it
+		assert.is_true(sensor:update())
+		assert.is_nil(agent:getFact("dest-1").path)
+		assert.is_equal(Fact.PATH.ONCE,
+			agent:getFact("dest-1"):getPathNeeded())
+		assert.is_equal(1, route_attempts)
+
+		-- retried on the very next pass, no backoff: once the
+		-- search succeeds the mark clears
+		unblockroutes()
+		assert.is_true(sensor:update())
+		assert.is_not_nil(agent:getFact("dest-1").path)
+		assert.is_equal(Fact.PATH.OFF,
+			agent:getFact("dest-1"):getPathNeeded())
+	end)
+
+	it("revalidates a CONTINUOUS entry on the revalidation interval",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+
+		-- within the interval the age term has not tripped
+		dcsem.setTime(30)
+		assert.is_false(sensor:update())
+		assert.is_equal(0,
+			agent:getFact(charkey("tanker-1")).path.time)
+
+		-- past min(TTL, 60) every aged entry revalidates, one
+		-- per pass in key order
+		dcsem.setTime(REVALIDATE + 1)
+		assert.is_true(sensor:update())
+		assert.is_equal(REVALIDATE + 1,
+			agent:getFact(charkey("tanker-1")).path.time)
+		assert.is_equal(REVALIDATE + 1,
+			agent:getFact(charkey("tanker-1")).retpath.time)
+		assert.is_equal(0, agent:getFact("home-1").path.time)
+
+		assert.is_true(sensor:update())
+		assert.is_equal(REVALIDATE + 1,
+			agent:getFact("home-1").path.time)
+		assert.is_false(sensor:update())
+	end)
+
+	it("honors the pathRevalidateSecs desc key, capped by the TTL",
+	function()
+		local agent = mkfixture()
+		agent.desc.pathRevalidateSecs = 10
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+
+		-- well inside the TTL but past the configured
+		-- interval: the entry revalidates, one per pass
+		dcsem.setTime(11)
+		assert.is_true(sensor:update())
+		assert.is_equal(11,
+			agent:getFact(charkey("tanker-1")).path.time)
+		assert.is_equal(0, agent:getFact("home-1").path.time)
+		assert.is_true(sensor:update())
+		assert.is_equal(11, agent:getFact("home-1").path.time)
+		assert.is_false(sensor:update())
+
+		-- an oversized override never outlives the TTL: the
+		-- backstop still caps the interval at 300 s
+		agent.desc.pathRevalidateSecs = 1000
+		dcsem.setTime(11 + TTL + 1)
+		assert.is_true(sensor:update())
+		assert.is_equal(11 + TTL + 1,
+			agent:getFact(charkey("tanker-1")).path.time)
+		assert.is_equal(11, agent:getFact("home-1").path.time)
+		assert.is_true(sensor:update())
+		assert.is_equal(11 + TTL + 1,
+			agent:getFact("home-1").path.time)
+		assert.is_false(sensor:update())
+	end)
+
+	it("revalidates a CONTINUOUS entry when a fact write moves it",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+
+		-- a write through the fact store bumps the generation
+		-- and moves the destination past the movement
+		-- epsilon: the entry revalidates even though its age
+		-- is inside the interval
+		local tanker = agent:getFact(charkey("tanker-1"))
+		tanker:setPosition(vector.Vec3.new(21000, 0, 0))
+		agent:setFact(charkey("tanker-1"), tanker)
+
+		dcsem.setTime(30)
+		assert.is_true(sensor:update())
+		assert.is_equal(21000,
+			tanker.path.points[#tanker.path.points].pos.x)
+		assert.is_equal(30, tanker.path.time)
+
+		-- only the entry whose staleness inputs changed was
+		-- revalidated: the untouched entry waits its turn
+		assert.is_false(sensor:update())
+		assert.is_equal(0, agent:getFact("home-1").path.time)
+	end)
+
+	it("skips an entry recomputed within the revalidation interval",
+	function()
+		-- one destination, no homebase: the entry itself is
+		-- the only revalidation candidate
+		local agent = mkagent()
+		agent:setFact("dest-1", mknode("dest-1", 20000, 0))
+		agent:markPath("dest-1", Fact.PATH.CONTINUOUS)
+		agent.desc.pathRevalidateSecs = 10
+
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		assert.is_true(sensor:update())
+		assert.is_equal(0, agent:getFact("dest-1").path.time)
+
+		-- a just-landed fact write reprices the entry at
+		-- t=5: a bulk sweep keyed on the sweep time would
+		-- service it again at t=11, but the age term reads
+		-- the entry's own last recompute
+		local dest = agent:getFact("dest-1")
+		dest:setPosition(vector.Vec3.new(20500, 0, 0))
+		agent:setFact("dest-1", dest)
+		dcsem.setTime(5)
+		assert.is_true(sensor:update())
+		assert.is_equal(5, dest.path.time)
+
+		dcsem.setTime(11)
+		assert.is_false(sensor:update())
+		assert.is_equal(5, dest.path.time)
+
+		-- ... and picks it up when it reaches the interval
+		dcsem.setTime(16)
+		assert.is_true(sensor:update())
+		assert.is_equal(16, dest.path.time)
+		assert.is_false(sensor:update())
+	end)
+
+	it("marks the adopted destination NOW and demotes the previous",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+		local tanker = agent:getFact(charkey("tanker-1"))
+		local route = tanker.path
+
+		-- adopting the tanker marks it NOW without touching
+		-- its valid stored route: served as-is, no wasted
+		-- search
+		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
+						   charkey("tanker-1")))
+		sensor:onReplan()
+		assert.is_equal(Fact.PATH.NOW, tanker:getPathNeeded())
+		assert.is_equal(Fact.PATH.CONTINUOUS,
+			agent:getFact("home-1"):getPathNeeded())
+		assert.is_equal(1, count_now(agent))
+		assert.is_equal(route, tanker.path)
+
+		-- adopting a second destination demotes the first:
+		-- exactly one NOW per agent after onReplan
+		agent._plan = mkplan(goap.Property(WS.ID.ATNODETYPE,
+				NodeFact.TYPES.HOMEBASE))
+		sensor:onReplan()
+		assert.is_equal(Fact.PATH.OFF, tanker:getPathNeeded())
+		assert.is_equal(Fact.PATH.NOW,
+			agent:getFact("home-1"):getPathNeeded())
+		assert.is_equal(1, count_now(agent))
+		assert.is_equal(route, tanker.path)
+
+		-- an adopted pathless destination is served on the
+		-- next pass - one pass of latency, never a deadlock
+		agent:setFact("dest-1", mknode("dest-1", 25000, 0))
+		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
+						   "dest-1"))
+		sensor:onReplan()
+		assert.is_equal(Fact.PATH.NOW,
+			agent:getFact("dest-1"):getPathNeeded())
+		assert.is_equal(Fact.PATH.OFF,
+			agent:getFact("home-1"):getPathNeeded())
+		assert.is_equal(1, count_now(agent))
+		assert.is_nil(agent:getFact("dest-1").path)
+		assert.is_true(sensor:update())
+		assert.is_not_nil(agent:getFact("dest-1").path)
+		assert.is_equal(Fact.PATH.NOW,
+			agent:getFact("dest-1"):getPathNeeded())
+	end)
+
+	it("Agent:replan() dispatches onReplan synchronously",
+	function()
+		local agent = Agent("test", 2)
+		agent:addSensor(function(a) return FlightPath(a) end)
+		assert.is_true(agent:setup())
+		agent:setFact("dest-1", mknode("dest-1", 20000, 0))
+		local sensor = agent._sensors[1]
+
+		-- a plan in hand adopts its destination immediately
+		agent:setPlan(mkplan(goap.Property(WS.ID.ATTARGET,
+						   "dest-1")))
+		sensor:onReplan()
+		assert.is_equal(Fact.PATH.NOW,
+			agent:getFact("dest-1"):getPathNeeded())
+		assert.is_equal(1, count_now(agent))
+
+		-- the production hook: replan clears the plan and
+		-- dispatches onReplan to every sensor - the nil
+		-- resolution demotes the tracked destination
+		agent:replan()
+		assert.is_nil(agent:getPlan())
+		assert.is_equal(Fact.PATH.OFF,
+			agent:getFact("dest-1"):getPathNeeded())
+		assert.is_equal(0, count_now(agent))
+	end)
+
+	it("marks a plan adopted after onReplan on the next pass",
+	function()
+		local agent = mkfixture()
+		agent:setFact("dest-1", mknode("dest-1", 25000, 0))
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+
+		-- adopt the tanker through the hook
+		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
+						   charkey("tanker-1")))
+		sensor:onReplan()
+		assert.is_equal(Fact.PATH.NOW,
+			agent:getFact(charkey("tanker-1"))
+				:getPathNeeded())
+		assert.is_equal(1, count_now(agent))
+
+		-- plan death: Agent:replan clears the plan before it
+		-- dispatches, so the hook runs plan-less and demotes
+		agent._plan = nil
+		sensor:onReplan()
+		assert.is_equal(Fact.PATH.OFF,
+			agent:getFact(charkey("tanker-1"))
+				:getPathNeeded())
+		assert.is_equal(0, count_now(agent))
+
+		-- Planning adopts the replacement plan after replan
+		-- returns: the next pass marks its destination NOW
+		-- and serves it within that same pass
+		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
+						   "dest-1"))
+		assert.is_true(sensor:update())
+		local dest = agent:getFact("dest-1")
+		assert.is_equal(Fact.PATH.NOW, dest:getPathNeeded())
+		assert.is_not_nil(dest.path)
+		assert.is_equal(1, count_now(agent))
+	end)
+
+	it("re-adopts a dynamically re-resolved destination",
+	function()
+		local agent = mkfixture()
+		-- a second homebase for the promotion: unmarked,
+		-- the divert state while the primary lives
+		agent:setFact("home-2", mkhomebase("home-2", 0,
+						   1000, -21000))
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+
+		-- the RTB plan resolves the best homebase
+		-- dynamically: adoption marks the resolution of
+		-- record
+		agent._plan = mkplan(goap.Property(WS.ID.ATNODETYPE,
+				NodeFact.TYPES.HOMEBASE))
+		sensor:onReplan()
+		assert.is_equal(Fact.PATH.NOW,
+			agent:getFact("home-1"):getPathNeeded())
+		assert.is_equal(1, count_now(agent))
+
+		-- the best homebase dies; the SAME plan object now
+		-- resolves the promoted divert - the next pass
+		-- re-adopts it: NOW moves to home-2, and the dead
+		-- fact's key demotes through the absent-key no-op
+		agent:deleteFacts(function(_, key)
+			return key == "home-1"
+		end)
+		assert.is_true(sensor:update())
+		assert.is_equal(Fact.PATH.NOW,
+			agent:getFact("home-2"):getPathNeeded())
+		assert.is_equal(1, count_now(agent))
+		assert.is_not_nil(agent:getFact("home-2").path)
+	end)
+
+	it("heals a replaced destination fact on the next pass",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+		local tanker = agent:getFact(charkey("tanker-1"))
+		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
+						   charkey("tanker-1")))
+		sensor:onReplan()
+		assert.is_equal(Fact.PATH.NOW, tanker:getPathNeeded())
+
+		-- the composer replaces the fact object under the
+		-- same key: the fresh snapshot is unmarked and
+		-- routeless, but the plan still names the key - the
+		-- next pass re-asserts NOW on the new object and
+		-- serves it, with no second NOW anywhere
+		local fresh = tanker:copy()
+		agent:setFact(charkey("tanker-1"), fresh)
+		assert.is_equal(Fact.PATH.OFF, fresh:getPathNeeded())
+		assert.is_true(sensor:update())
+		assert.is_equal(Fact.PATH.NOW, fresh:getPathNeeded())
+		assert.is_not_nil(fresh.path)
+		assert.is_equal(1, count_now(agent))
+	end)
+
+	it("serves a late-marked fact the pass after the mark",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+
+		-- composed but unmarked: invisible to the scan
+		agent:setFact(charkey("tanker-2"),
+			      mkchar("tanker-2", 25000, 5000))
+		assert.is_false(sensor:update())
+		assert.is_nil(agent:getFact(charkey("tanker-2")).path)
+
+		-- the mark lands: the very next pass rescans and
+		-- serves it - bounded at one pass of latency
+		agent:markPath(charkey("tanker-2"), Fact.PATH.ONCE)
+		assert.is_true(sensor:update())
+		assert.is_not_nil(
+			agent:getFact(charkey("tanker-2")).path)
+		assert.is_false(sensor:update())
+	end)
+
+	it("serves a NOW entry before pathless and stale entries",
+	function()
+		local agent = mkfixture()
+		agent:setFact("b-bg", mknode("b-bg", 22000, -8000))
+		agent:markPath("b-bg", Fact.PATH.CONTINUOUS)
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+
+		-- a late-composed pathless entry whose key sorts
+		-- before every other candidate
+		agent:setFact("a-late", mknode("a-late", 18000, 6000))
+		agent:markPath("a-late", Fact.PATH.CONTINUOUS)
+
+		-- adopt the tanker, then age everything past the
+		-- revalidation interval
+		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
+						   charkey("tanker-1")))
+		sensor:onReplan()
+		dcsem.setTime(REVALIDATE + 1)
+
+		-- tier 1: the NOW entry is stale and served first,
+		-- though a pathless entry sorts earlier by key
+		assert.is_true(sensor:update())
+		assert.is_equal(REVALIDATE + 1,
+			agent:getFact(charkey("tanker-1")).path.time)
+		assert.is_nil(agent:getFact("a-late").path)
+		assert.is_equal(0, agent:getFact("b-bg").path.time)
+		assert.is_equal(0, agent:getFact("home-1").path.time)
+
+		-- tier 2: the pathless entry outranks every stale
+		-- one, whatever their key order
+		assert.is_true(sensor:update())
+		assert.is_not_nil(agent:getFact("a-late").path)
+		assert.is_equal(0, agent:getFact("b-bg").path.time)
+
+		-- tier 3: the first stale entry in key order
+		assert.is_true(sensor:update())
+		assert.is_equal(REVALIDATE + 1,
+			agent:getFact("b-bg").path.time)
+		assert.is_equal(0, agent:getFact("home-1").path.time)
+
+		-- the rest drains in key order, then quiet
+		assert.is_true(sensor:update())
+		assert.is_equal(REVALIDATE + 1,
+			agent:getFact("home-1").path.time)
+		assert.is_false(sensor:update())
+	end)
+
+	it("retries a nil-recomputed CONTINUOUS entry on the next pass",
+	function()
+		local agent = mkagent()
+		agent:setFact("home-1",
+			      mkhomebase("home-1", 1, 0, -20000))
+		agent:setFact("a-fail", mknode("a-fail", 30000, 0))
+		agent:setFact("b-bg", mknode("b-bg", 22000, -8000))
+		agent:markPath("home-1", Fact.PATH.CONTINUOUS)
+		agent:markPath("a-fail", Fact.PATH.CONTINUOUS)
+		agent:markPath("b-bg", Fact.PATH.CONTINUOUS)
+
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+
+		-- every entry pathed; now the forward search to
+		-- a-fail starts failing
+		blockroutes(agent:getFact("a-fail"):getPosition())
+
+		-- all three are stale past the interval and the
+		-- first stale key is a-fail: the nil route leaves it
+		-- pathless and clears no mark
+		dcsem.setTime(REVALIDATE + 1)
+		assert.is_true(sensor:update())
+		assert.is_nil(agent:getFact("a-fail").path)
+		assert.is_equal(Fact.PATH.CONTINUOUS,
+			agent:getFact("a-fail"):getPathNeeded())
+		assert.is_equal(1, route_attempts)
+		assert.is_equal(0, agent:getFact("b-bg").path.time)
+
+		-- one second later the pathless tier retries
+		-- immediately - no waiting out the revalidation
+		-- interval - and outranks the stale background entry
+		dcsem.setTime(REVALIDATE + 2)
+		assert.is_true(sensor:update())
+		assert.is_equal(2, route_attempts)
+		assert.is_nil(agent:getFact("a-fail").path)
+		assert.is_equal(0, agent:getFact("b-bg").path.time)
+
+		-- once the search succeeds the entry heals...
+		unblockroutes()
+		assert.is_true(sensor:update())
+		assert.is_not_nil(agent:getFact("a-fail").path)
+
+		-- ... and the background stream resumes behind it
+		assert.is_true(sensor:update())
+		assert.is_equal(REVALIDATE + 2,
+			agent:getFact("b-bg").path.time)
+		assert.is_equal(0, agent:getFact("home-1").path.time)
+
+		assert.is_true(sensor:update())
+		assert.is_equal(REVALIDATE + 2,
+			agent:getFact("home-1").path.time)
+		assert.is_false(sensor:update())
 	end)
 end)

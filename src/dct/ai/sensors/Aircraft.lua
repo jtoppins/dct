@@ -265,29 +265,55 @@ end
 --- Seed homebase node facts. When the agent knows no homebase a last
 -- resort set of the two closest airbases of the agent's coalition is
 -- used. No consideration is made whether the airbase can support the
--- aircraft.
+-- aircraft. Seeding is spawn-only: the hasFact guard stands until a
+-- pass finds no homebase fact at all.
 local function set_homebase_fact(agent)
-	if agent:hasFact(utils.is_homebase_fact) then
+	if not agent:hasFact(utils.is_homebase_fact) then
+		local agentpos = vector.Vec3(agent:getPoint())
+		local airbases = {}
+		for _, base in ipairs(coalition.getAirbases(agent.owner)
+				     or {}) do
+			local info = {}
+			info.name = base:getName()
+			info.point = vector.Vec3(base:getPoint())
+			info.dist = vector.distance(agentpos, info.point)
+			table.insert(airbases, info)
+		end
+		table.sort(airbases, sortairbases)
+
+		local i = 1
+		while i <= #airbases and i <= 2 do
+			local node = utils.build_homebase_fact(
+				airbases[i].name, 2 - i)
+			agent:setFact(nil, node)
+			i = i + 1
+		end
+	end
+end
+
+--- Maintain the homebase mark invariant, on every pass: the best
+-- homebase fact - the one the fuel/RTB model's `home.path` read and
+-- FlytoNodeType's plannability gate resolve - carries
+-- `Fact.PATH.CONTINUOUS`, and every other homebase fact carries
+-- `Fact.PATH.OFF`, so a divert base promoted over a dead primary
+-- takes the mark on the next pass. A best fact already carrying
+-- `Fact.PATH.NOW` (the adopted RTB destination; adoption owns that
+-- mark) is left alone, and an idempotent re-mark is a no-op through
+-- `Agent:markPath`, so a steady-state pass bumps no generation.
+local function mark_homebase_facts(agent)
+	local home, homekey = utils.find_best_fact(agent,
+		utils.is_homebase_fact, utils.max_obj_confidence)
+	if homekey == nil then
 		return
 	end
-
-	local agentpos = vector.Vec3(agent:getPoint())
-	local airbases = {}
-	for _, base in ipairs(coalition.getAirbases(agent.owner) or {}) do
-		local info = {}
-		info.name = base:getName()
-		info.point = vector.Vec3(base:getPoint())
-		info.dist = vector.distance(agentpos, info.point)
-		table.insert(airbases, info)
+	if home:getPathNeeded() ~= Fact.PATH.NOW then
+		agent:markPath(homekey, Fact.PATH.CONTINUOUS)
 	end
-	table.sort(airbases, sortairbases)
-
-	local i = 1
-	while i <= #airbases and i <= 2 do
-		local node = utils.build_homebase_fact(airbases[i].name,
-						       2 - i)
-		agent:setFact(nil, node)
-		i = i + 1
+	for key, fact in agent:iterateFacts(utils.is_homebase_fact) do
+		if key ~= homekey and
+		   fact:getPathNeeded() ~= Fact.PATH.OFF then
+			agent:markPath(key, Fact.PATH.OFF)
+		end
 	end
 end
 
@@ -368,9 +394,10 @@ end
 -- expiry. On each pass prune dead groups from the agent's tracked
 -- set (an emptied set concludes agent death, with the death
 -- notification flowing out of setHealth) and refresh the fuel,
--- homebase (spawn-only while the hasFact guard stands), bingo, and
--- giveable facts, in that order: the bingo computation needs the
--- homebase facts, the giveable computation the bingo fact.
+-- homebase (spawn-only seeding; the best-homebase mark invariant
+-- runs each pass), bingo, and giveable facts, in that order: the
+-- bingo computation needs the homebase facts, the giveable
+-- computation the bingo fact.
 --
 -- No world state symbols are written at runtime;
 -- sensors publish memory facts only.
@@ -389,8 +416,10 @@ function Aircraft:update()
 		set_fuel_fact(self.agent)
 		-- homebase facts exist before the bingo fact is
 		-- computed: fuel_bingo needs a homebase to plan the
-		-- route to
+		-- route to; the mark pass beside it keeps FlightPath
+		-- serving the best homebase's route
 		set_homebase_fact(self.agent)
+		mark_homebase_facts(self.agent)
 		set_bingo_fact(self.agent)
 		set_giveable_fact(self.agent)
 	end
