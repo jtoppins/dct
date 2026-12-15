@@ -1669,6 +1669,67 @@ describe("dct.ai.sensors.FlightPath", function()
 		assert.is_equal(1, count_now(agent))
 	end)
 
+	it("re-adopts a dynamically re-resolved destination",
+	function()
+		local agent = mkfixture()
+		-- a second homebase for the promotion: unmarked,
+		-- the divert state while the primary lives
+		agent:setFact("home-2", mkhomebase("home-2", 0,
+						   1000, -21000))
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+
+		-- the RTB plan resolves the best homebase
+		-- dynamically: adoption marks the resolution of
+		-- record
+		agent._plan = mkplan(goap.Property(WS.ID.ATNODETYPE,
+				NodeFact.TYPES.HOMEBASE))
+		sensor:onReplan()
+		assert.is_equal(Fact.PATH.NOW,
+			agent:getFact("home-1"):getPathNeeded())
+		assert.is_equal(1, count_now(agent))
+
+		-- the best homebase dies; the SAME plan object now
+		-- resolves the promoted divert - the next pass
+		-- re-adopts it: NOW moves to home-2, and the dead
+		-- fact's key demotes through the absent-key no-op
+		agent:deleteFacts(function(_, key)
+			return key == "home-1"
+		end)
+		assert.is_true(sensor:update())
+		assert.is_equal(Fact.PATH.NOW,
+			agent:getFact("home-2"):getPathNeeded())
+		assert.is_equal(1, count_now(agent))
+		assert.is_not_nil(agent:getFact("home-2").path)
+	end)
+
+	it("heals a replaced destination fact on the next pass",
+	function()
+		local agent = mkfixture()
+		local sensor = FlightPath(agent)
+		assert.is_true(sensor:setup())
+		ramp(sensor)
+		local tanker = agent:getFact(charkey("tanker-1"))
+		agent._plan = mkplan(goap.Property(WS.ID.ATTARGET,
+						   charkey("tanker-1")))
+		sensor:onReplan()
+		assert.is_equal(Fact.PATH.NOW, tanker:getPathNeeded())
+
+		-- the composer replaces the fact object under the
+		-- same key: the fresh snapshot is unmarked and
+		-- routeless, but the plan still names the key - the
+		-- next pass re-asserts NOW on the new object and
+		-- serves it, with no second NOW anywhere
+		local fresh = tanker:copy()
+		agent:setFact(charkey("tanker-1"), fresh)
+		assert.is_equal(Fact.PATH.OFF, fresh:getPathNeeded())
+		assert.is_true(sensor:update())
+		assert.is_equal(Fact.PATH.NOW, fresh:getPathNeeded())
+		assert.is_not_nil(fresh.path)
+		assert.is_equal(1, count_now(agent))
+	end)
+
 	it("serves a late-marked fact the pass after the mark",
 	function()
 		local agent = mkfixture()

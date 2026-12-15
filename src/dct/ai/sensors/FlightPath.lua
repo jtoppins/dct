@@ -517,7 +517,6 @@ function FlightPath:__init(agent)
 	self._homekey = nil
 	self._home_gen = nil
 	self._adoptedkey = nil
-	self._adoptedplan = nil
 end
 
 --- The agent's current threat signature, cached against the fact
@@ -768,40 +767,44 @@ end
 --- stored route is served as-is, a stale one is recomputed by the
 --- scan's staleness rules, and a replaced fact object arrives
 --- pathless and takes the fast lane. A nil key clears the old mark
---- and tracks nothing; re-adopting the same destination keeps its
---- NOW mark without a demote/remount cycle.
--- @param key the newly adopted destination's memory key, or nil
---   when the plan names no destination
+--- and tracks nothing. The mark is asserted on every call, not
+--- only on a key change: the resolution re-resolves dynamically
+--- (`ATNODETYPE` rescans) and fact objects get replaced under a
+--- stable key, so re-asserting heals both on the next pass and the
+--- unchanged-state no-op keeps a steady-state re-adoption free.
+-- @param key the destination's memory key, or nil when the plan
+--   names no destination
 -- @return none
 function FlightPath:_adopt(key)
 	local agent = self.agent
 	local prev = self._adoptedkey
 
-	if key ~= nil and key ~= prev then
+	if key ~= nil then
 		agent:markPath(key, Fact.PATH.NOW)
 	end
 	if prev ~= nil and prev ~= key then
 		agent:markPath(prev, Fact.PATH.OFF)
 	end
 	self._adoptedkey = key
-	self._adoptedplan = agent:getPlan()
 end
 
 --- Plan adoption hook, dispatched synchronously by `Agent:replan()`
 --- through the sensor list after the plan has been cleared. The
 --- dispatch therefore runs plan-less: a nil resolution demotes the
---- tracked destination here, and the destination of the plan
---- Planning adopts next is marked `PATH.NOW` by the update pass's
---- adoption check - one pass of latency, never a deadlock. A call
---- with a plan in hand adopts that plan's destination immediately.
+--- tracked destination here, and the destination the plan names
+--- next is marked `PATH.NOW` by the update pass's per-pass
+--- destination tracking - one pass of latency, never a deadlock. A
+--- call with a plan in hand adopts that plan's destination
+--- immediately.
 -- @return none
 function FlightPath:onReplan()
 	local _, key = executed_destination(self.agent)
 	self:_adopt(key)
 end
 
---- Periodic update: plan adoption first (a new plan object marks
---- its destination `PATH.NOW` before this pass's scan, so an
+--- Periodic update: destination tracking first, every pass (the
+--- NOW mark follows the plan's current resolution - a new plan's
+--- destination is marked before this pass's scan, so an
 --- adopted-but-unmarked fact is served within the pass), then cheap
 --- validation over the marked candidates, at most one heavy
 --- operation per tick - the birth ramp's pathless marked candidate
@@ -818,11 +821,13 @@ end
 --     ran this tick, stopping further sensor processing for this
 --     update window
 function FlightPath:update()
-	local plan = self.agent:getPlan()
-	if plan ~= self._adoptedplan then
-		local _, key = executed_destination(self.agent)
-		self:_adopt(key)
-	end
+	-- destination tracking first, every pass: the plan's
+	-- resolution is dynamic - ATNODETYPE rescans and fact
+	-- objects replaced under a stable key - so the NOW mark
+	-- follows what the plan names now, not the object it named
+	-- at adoption; _adopt's no-ops keep a steady state free
+	local _, dkey = executed_destination(self.agent)
+	self:_adopt(dkey)
 
 	local point = self.agent:getPoint()
 	local sig = self:_getsig()
