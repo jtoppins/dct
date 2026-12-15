@@ -27,9 +27,10 @@
 -- so the set stays agent-independent, and likewise per search the
 -- anchor set is bounded to the `pathanchors` nearest circles of the
 -- corridor (a performance knob that never changes pricing). The
--- terminal-independent geometry of that set caches per (threat
--- signature, `pathmargin`) in a lattice shared by every search the
--- sensor runs: the first recompute and the TTL refresh stream pay
+-- terminal-independent geometry of that set is cached per (threat
+-- signature, `pathmargin`) by the path service, `dct.ai.pathservice`,
+-- whose weak cache every consumer over the same geometry shares: the
+-- first recompute and the TTL refresh stream pay
 -- one build, and only a threat change rebuilds. Air-only composition is
 -- enforced in two layers: the registry's `appliesTo` and the
 -- tracker's guard compose the sensor for Air agents only - ground

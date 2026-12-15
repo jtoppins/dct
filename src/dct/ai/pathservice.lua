@@ -44,7 +44,11 @@ local lattice_cache = setmetatable({}, { __mode = "v", })
 --- yields the same string. Geometry only - no memory keys, no fact
 --- identity, and no cost - so two consumers over the same
 --- geometric obstacle set fingerprint identically and share one
---- cached lattice.
+--- cached lattice. The position's string form carries the
+--- fingerprint, so it must be a stable geometric form -
+--- `dcsext.vector.Vec3`, what the FlightPath sensor collects - not
+--- a bare table, whose string form is its memory address and would
+--- defeat cross-consumer reuse.
 -- @tparam array obstacles array of `{ position, radius, cost }`;
 --   nil fingerprints as the empty set
 -- @treturn string the threat signature
@@ -101,7 +105,7 @@ end
 --   inside this defaulting step; fine today, but worth revisiting
 --   if a second consumer wants a precomputed-sig form.
 -- @treturn array [optional] of route vertices, as `pathfind.route`
--- @return number the route's risk in meters, as `pathfind.route`
+-- @treturn number the route's risk in meters, as `pathfind.route`
 local function route(origin, dest, obstacles, opts)
 	opts = opts or {}
 
