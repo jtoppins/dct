@@ -258,4 +258,44 @@ function Fact:getPathNeeded()
 	return state
 end
 
+-- Members a fact snapshot must not carry: the agent-relative
+-- route members (`path`, `retpath` and the `pathneeded` mark - a
+-- fresh per-agent snapshot is unmarked and routeless until its own
+-- marker recomputes them) and the class metadata constants that
+-- the constructor's instance nil-out already keeps off instances,
+-- skipped here as well so a subclass that forgets its own nil-out
+-- cannot leak its class tables into agent memory.
+local copy_skip = {
+	["path"]        = true,
+	["retpath"]     = true,
+	["pathneeded"]  = true,
+	["TYPES"]       = true,
+	["KEYS"]        = true,
+	["OBJKIND"]     = true,
+	["PATH"]        = true,
+}
+
+--- Return a member-wise shallow copy of this fact: the private
+-- per-agent snapshot `Mission:copyFacts` injects into agent memory,
+-- so agent memory is what this agent knows rather than a window
+-- into shared fact space. Every raw instance entry carries over -
+-- including subclass extras (NodeFact, CharacterFact and ThreatFact
+-- fields) and the method entries dcsext class instantiation copies
+-- into each instance - except the members in `copy_skip` above.
+-- Nested tables (Attribute members, Vec3 values, `_props`) are
+-- shared references: writes go through the setters, which replace
+-- rather than mutate, and the clone shares the source's metatable,
+-- so class rendering and managed-property lookup behave
+-- identically.
+-- @return Fact a new fact table of the same class
+function Fact:copy()
+	local copy = {}
+	for k, v in pairs(self) do
+		if not copy_skip[k] then
+			copy[k] = v
+		end
+	end
+	return setmetatable(copy, getmetatable(self))
+end
+
 return Fact

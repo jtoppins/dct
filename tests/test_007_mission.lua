@@ -5,6 +5,7 @@ require("dct")
 
 local Fact          = require("dct.interfaces.Fact")
 local CharacterFact = require("dct.objects.CharacterFact")
+local ThreatFact    = require("dct.objects.ThreatFact")
 local Goal          = require("dct.interfaces.Goal")
 local Mission       = require("dct.missions.Mission")
 local TargetStore   = require("dct.systems.TargetStore")
@@ -32,6 +33,16 @@ end
 
 local function mkfact(name)
 	return CharacterFact(name, Fact.OBJKIND.STATIC, 1, "SAM")
+end
+
+-- assert the agent holds a private snapshot of `src` under the
+-- fact's own key: a distinct table carrying the same identity
+-- (mission facts are per-agent copies, not shared objects)
+local function assertsnap(agent, src)
+	local copy = agent:getFact(src:getKey())
+	assert.is_not_nil(copy)
+	assert.is_true(copy ~= src)
+	assert.are.equal(src:getKey(), copy:getKey())
 end
 
 local function mkstore(fact)
@@ -141,7 +152,9 @@ describe("dct.missions.Mission", function()
 				seen[name] = order
 			end
 			assert.are.same({ a1 = 1, }, seen)
-			assert.are.equal(fact, agent:getFact(fact:getKey()))
+			-- the injected target is the agent's private
+			-- snapshot, not the mission's fact table
+			assertsnap(agent, fact)
 			assert.is_true(hasgoal(agent, g1))
 			assert.are.equal(g1, msn:goal())
 			-- the join notification reached the observer
@@ -341,10 +354,10 @@ describe("dct.missions.Mission", function()
 			msn:assign(agent)
 
 			-- every fact lands under its own global identity
-			assert.are.equal(msn:getTarget(),
-				agent:getFact(msn:getTarget():getKey()))
-			assert.are.equal(f1, agent:getFact(f1:getKey()))
-			assert.are.equal(f2, agent:getFact(f2:getKey()))
+			-- as the agent's private snapshot
+			assertsnap(agent, msn:getTarget())
+			assertsnap(agent, f1)
+			assertsnap(agent, f2)
 		end)
 
 		it("replaces the intel list through setIntelFacts",
@@ -362,7 +375,7 @@ describe("dct.missions.Mission", function()
 
 			msn:assign(agent)
 
-			assert.are.equal(new1, agent:getFact(new1:getKey()))
+			assertsnap(agent, new1)
 			assert.is_not_nil(agent:getFact(new2:getKey()))
 			-- the replaced facts are not injected
 			assert.is_nil(agent:getFact(old1:getKey()))
@@ -398,6 +411,145 @@ describe("dct.missions.Mission", function()
 			assert.is_nil(agent:getFact(TARGETKEY))
 			assert.is_nil(agent:getFact(intel:getKey()))
 			assert.are.equal(own, agent:getFact("ownkey"))
+		end)
+
+		it("keeps the agent's copy on re-injection", function()
+			local msn = mkmission(1)
+			msn._goals = { mkgoal(), }
+			local agent = mkagent("a1")
+			msn:assign(agent)
+
+			local first = agent:getFact(TARGETKEY)
+			assert.is_not_nil(first)
+			-- a mark and a sensor refinement land on the
+			-- agent's copy
+			agent:markPath(TARGETKEY, Fact.PATH.ONCE)
+			first:setPosition({ x = 1, y = 2, z = 3, }, 0.5)
+			agent:touchFact(TARGETKEY)
+			local gen = agent:getFactGen()
+
+			msn:copyFacts(agent)
+
+			-- first-inject-wins: the same table survives, the
+			-- mark and refinement with it, and re-injection
+			-- does not churn the generation
+			assert.are.equal(first, agent:getFact(TARGETKEY))
+			assert.are.equal(Fact.PATH.ONCE,
+				first:getPathNeeded())
+			local pos, conf = first:getPosition()
+			assert.are.equal(1, pos.x)
+			assert.are.equal(0.5, conf)
+			assert.are.equal(gen, agent:getFactGen())
+			-- the refinement never leaked back to the mission's
+			-- own fact (the clobber the snapshot kills)
+			assert.is_nil(msn:getTarget():getPosition())
+		end)
+
+		it("gives two assigned agents independent fact copies",
+		function()
+			local msn = mkmission(1)
+			msn._goals = { mkgoal(), }
+			local a1 = mkagent("a1")
+			local a2 = mkagent("a2")
+			msn:assign(a1)
+			msn:assign(a2)
+
+			local f1 = a1:getFact(TARGETKEY)
+			local f2 = a2:getFact(TARGETKEY)
+			assert.is_not_nil(f1)
+			assert.is_not_nil(f2)
+			-- different tables under the same key, neither
+			-- shared with the mission's own fact
+			assert.is_true(f1 ~= f2)
+			assert.is_true(f1 ~= msn:getTarget())
+			assert.is_true(f2 ~= msn:getTarget())
+
+			-- marks and routes on one agent's copy never
+			-- appear on the other's
+			local before = f2:getPathNeeded()
+			a1:markPath(TARGETKEY, Fact.PATH.ONCE)
+			f1:setPath({ origin = { x = 0, y = 0, z = 0, },
+				points = {}, })
+			assert.are.equal(Fact.PATH.ONCE, f1:getPathNeeded())
+			assert.is_not_nil(f1:getPath())
+			assert.are.equal(before, f2:getPathNeeded())
+			assert.is_nil(f2:getPath())
+		end)
+
+		it("marks only the target copy CONTINUOUS at assign",
+		function()
+			local msn = mkmission(1)
+			local intel = mkfact("i1")
+			msn:addIntelFact(intel)
+			msn._goals = { mkgoal(), }
+			local agent = mkagent("a1")
+			msn:assign(agent)
+
+			-- the target clone is marked through the agent's
+			-- accessor: a route is owed for this agent
+			local target = agent:getFact(TARGETKEY)
+			assert.is_not_nil(target)
+			assert.are.equal(Fact.PATH.CONTINUOUS,
+				target:getPathNeeded())
+			-- the intel copy copyFacts injects stays unmarked:
+			-- only the target is pathed, keeping the bound honest
+			local intelcopy = agent:getFact(intel:getKey())
+			assert.is_not_nil(intelcopy)
+			assert.are.equal(Fact.PATH.OFF,
+				intelcopy:getPathNeeded())
+			-- the mark lives on the agent's copy; the mission's
+			-- own fact is untouched
+			assert.are.equal(Fact.PATH.OFF,
+				msn:getTarget():getPathNeeded())
+			assert.is_nil(target:getPath())
+		end)
+
+		it("copies fact fields into an unmarked, pathless snapshot",
+		function()
+			local fact = mkfact("tgt1")
+			fact:setPosition({ x = 100, y = 200, z = 300, }, 0.75)
+			fact:setWeapontype(32)
+			fact:setRadiofreq(243000000)
+
+			local copy = fact:copy()
+
+			-- a distinct table carrying the same identity and
+			-- thin fields
+			assert.is_true(copy ~= fact)
+			assert.are.equal(fact:getKey(), copy:getKey())
+			assert.are.equal(fact:getType(), copy:getType())
+			local name, importance = copy:getObjectName()
+			assert.are.equal("tgt1", name)
+			assert.are.equal(1, importance)
+			assert.are.equal("SAM", copy:getObjType())
+			assert.are.equal(32, copy:getWeapontype())
+			assert.are.equal(243000000, copy:getRadiofreq())
+			local pos, conf = copy:getPosition()
+			assert.are.equal(100, pos.x)
+			assert.are.equal(200, pos.y)
+			assert.are.equal(300, pos.z)
+			assert.are.equal(0.75, conf)
+			-- a fresh snapshot starts unmarked with no route
+			assert.are.equal(Fact.PATH.OFF, copy:getPathNeeded())
+			assert.is_nil(copy:getPath())
+			-- class metadata does not ride along
+			assert.is_nil(copy.TYPES)
+			assert.is_nil(copy.PATH)
+
+			-- subclass extras (ThreatFact radius, owner and
+			-- position) are carried too
+			local threat = ThreatFact("SAM-1", Fact.OBJKIND.GROUP,
+				1, "SAM SR", { x = 1, y = 0, z = 2, }, 3000, 1)
+			local tcopy = threat:copy()
+			assert.is_true(tcopy ~= threat)
+			assert.are.equal(threat:getKey(), tcopy:getKey())
+			assert.are.equal(3000, tcopy:getRadius())
+			assert.are.equal(1, tcopy:getOwner())
+			local tpos = tcopy:getPosition()
+			assert.are.equal(1, tpos.x)
+			assert.are.equal(2, tpos.z)
+			assert.are.equal(Fact.PATH.OFF, tcopy:getPathNeeded())
+			assert.is_nil(tcopy:getPath())
 		end)
 	end)
 
