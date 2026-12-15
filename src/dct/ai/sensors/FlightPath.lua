@@ -1,22 +1,24 @@
 -- SPDX-License-Identifier: LGPL-3.0
 
 --- FlightPath sensor. Maintains a priced avoidance route on every
--- destination-candidate fact of the agent's memory: a `path` from the
--- agent's position to the fact (Node and Character facts are
--- candidates, Threat facts are the obstacles), and - on non-homebase
--- candidates - a `retpath` from the fact to the best homebase fact,
--- both computed with the pure-geometry pathfinding module around the
--- pre-seeded threat facts. A destination is plannable only when its
--- `path` exists, so the sensor paths all candidates, not just the
--- current goal's destination, and plan-time fuel reachability is
--- unconditionally path-based. The arm-at-end contract keeps that
+-- path-marked destination fact of the agent's memory: a `path` from
+-- the agent's position to the fact (a Node or Character fact is a
+-- candidate exactly when its `Fact.PATH` mark is not `OFF`, Threat
+-- facts are the obstacles), and - on non-homebase candidates - a
+-- `retpath` from the fact to the best homebase fact, both computed
+-- with the pure-geometry pathfinding module around the pre-seeded
+-- threat facts. A destination is plannable only when its `path`
+-- exists, so the sensor serves only the facts something has
+-- explicitly marked as needing a path - missions, sensors and
+-- adoption - and plan-time fuel reachability is unconditionally
+-- path-based. The arm-at-end contract keeps that
 -- pathing out of `setup()`: construction holds only the cache
 -- fields (the constructor's), and the birth-to-plannable ramp runs
--- from the first update pass - one candidate per pass, the
+-- from the first update pass - one marked candidate per pass, the
 -- pathless fast lane doing the staggering, each heavy pass
 -- back-pressuring the sensors ordered after this one - so N
--- candidates cost N passes with no timer, cap, or scheduler, and
--- Planning first runs once the ramp completes. Every threat ring
+-- marked candidates cost N passes with no timer, cap, or scheduler,
+-- and Planning first runs once the ramp completes. Every threat ring
 -- is difficult terrain in the geometry module - priced, never blocking - so a
 -- search always yields a route and a destination inside a ring is
 -- reachable rather than refused; threats whose buffered rings touch
@@ -30,22 +32,30 @@
 -- terminal-independent geometry of that set is cached per (threat
 -- signature, `pathmargin`) by the path service, `dct.ai.pathservice`,
 -- whose weak cache every consumer over the same geometry shares: the
--- first recompute and the TTL refresh stream pay
+-- first recompute and the marked-fact refresh stream pay
 -- one build, and only a threat change rebuilds. Air-only composition is
 -- enforced in two layers: the registry's `appliesTo` and the
 -- tracker's guard compose the sensor for Air agents only - ground
 -- units and ships get their own pathfinding later.
 --
 -- Per tick the sensor validates cheaply and recomputes at most one
--- candidate: a pathless candidate is served first (bounding latency
--- for facts composed later, e.g. a tanker discovered at a FindTanker
--- expiry), otherwise the first candidate whose path or return leg is
--- stale - destination moved, threat signature changed, best-homebase
--- identity changed, or the entry's age exceeded the TTL. The
--- signature string, the sorted candidate list, and the
+-- candidate, walking only the marked set in stable key order: first
+-- any `PATH.NOW` entry needing service (pathless or stale), then
+-- the pathless fast lane - a fact composed or marked later is
+-- served before any staleness work - then the first stale entry.
+-- Priority is mark data: the scan never resolves the plan goal or
+-- compares candidate keys against the tracked destination to order
+-- candidates. Staleness inputs are the destination's move, a threat
+-- signature change, the best-homebase identity, and the entry's
+-- age: `min(TTL, pathRevalidateSecs)` seconds since its last
+-- recompute for a CONTINUOUS or NOW mark - per-entry and
+-- age-respecting, so an entry recomputed seconds ago waits its
+-- turn - and the TTL backstop otherwise. The
+-- signature string, the sorted marked list, and the
 -- best-homebase selection are cached against the fact store's
--- generation counters and rebuild only when a fact write or delete
--- bumps them, so a validation-only tick rebuilds none of them. The
+-- generation counters and rebuild only when a fact write, delete or
+-- mark change bumps them, so a validation-only tick rebuilds none of
+-- them. The
 -- agent's
 -- position is deliberately not a staleness input: measuring drift
 -- from a path's origin conflates route progress with displacement
@@ -93,8 +103,18 @@ local MARGIN = 2778
 local ANCHORS = 5
 
 --- Path entry age limit in seconds; a backstop behind the
--- invalidation inputs, catching slow drift the epsilons miss.
+-- invalidation inputs, catching slow drift the epsilons miss. It
+-- also caps the revalidation interval below, so no entry outlives
+-- the TTL however the interval is configured.
 local TTL = 300
+
+--- Default revalidation interval in seconds for `PATH.CONTINUOUS`
+-- and `PATH.NOW` marks: an entry that old since its last recompute
+-- is stale even when every other input is unchanged. Overridden
+-- through the `pathRevalidateSecs` desc key and applied as
+-- `min(TTL, pathRevalidateSecs)` per entry - age-respecting, so an
+-- entry recomputed seconds ago is not swept.
+local REVALIDATE = 60
 
 --- Destination-movement epsilon in meters: a candidate fact moving
 -- further than this from its path's overfly point invalidates the
@@ -113,9 +133,19 @@ local DEST_EPS = 15
 -- state is validation-only.
 local CORRIDOR = 7408
 
+--- Is a fact a pathing candidate? Purely mark-driven: a Node or
+--- Character fact carrying a path-needed mark other than `OFF` -
+--- the accessor normalizes an unset or invalid mark, so an
+--- unmarked fact is never a candidate. There are no always-pathed
+--- classes: homebases and adopted destinations are serviceable
+--- through their markers' invariants, and Threat or Value facts are
+--- never candidates whatever mark they carry.
 local function is_candidate(fact)
-	return fact.type == Fact.TYPES.NODE or
-	       fact.type == Fact.TYPES.CHARACTER
+	if fact.type ~= Fact.TYPES.NODE and
+	   fact.type ~= Fact.TYPES.CHARACTER then
+		return false
+	end
+	return fact:getPathNeeded() ~= Fact.PATH.OFF
 end
 
 local function is_threat(fact)
@@ -202,7 +232,10 @@ end
 
 --- Is a candidate's forward path stale? A missing path, a foreign
 --- threat signature, an expired entry, or a moved destination all
---- invalidate. The agent's position is deliberately not an input:
+--- invalidate. The age limit is the per-entry limit from
+--- `entry_age_limit`, so revalidation is age-respecting: an entry
+--- recomputed seconds ago never trips the age term. The agent's
+--- position is deliberately not an input:
 --- inactive candidates are never agent-position-checked - route
 --- progress belongs to the executed-route corridor check, and
 --- consumption-time projection absorbs a stale origin at pricing
@@ -213,14 +246,16 @@ end
 -- @param sig the current threat signature
 -- @param fact the candidate fact
 -- @param now the update pass's `timer.getTime()` snapshot
+-- @param agelimit seconds since the entry's last recompute before
+--   the age term trips
 -- @treturn boolean
-local function path_stale(sig, fact, now)
+local function path_stale(sig, fact, now, agelimit)
 	local p = fact.path
 
 	if p == nil or p.sig ~= sig then
 		return true
 	end
-	if now - p.time > TTL then
+	if now - p.time > agelimit then
 		return true
 	end
 
@@ -235,21 +270,26 @@ end
 --- Is a candidate's return leg stale? Same inputs as the forward
 --- path except agent position (never an input) plus the
 --- best-homebase identity: the entry records the homebase key it
---- was priced to. The distance is the scalar transcription of
+--- was priced to. The age limit is the per-entry limit from
+--- `entry_age_limit`, exactly as for the forward path. The distance
+--- is the scalar transcription of
 --- `vector.distance`, exactly as in the forward predicate above.
 -- @param sig the current threat signature
 -- @param fact the candidate fact
 -- @param homepos the best homebase fact's position
 -- @param homekey the best homebase fact's memory key
 -- @param now the update pass's `timer.getTime()` snapshot
+-- @param agelimit seconds since the entry's last recompute before
+--   the age term trips
 -- @treturn boolean
-local function retpath_stale(sig, fact, homepos, homekey, now)
+local function retpath_stale(sig, fact, homepos, homekey, now,
+			     agelimit)
 	local p = fact.retpath
 
 	if p == nil or p.sig ~= sig or p.home ~= homekey then
 		return true
 	end
-	if now - p.time > TTL then
+	if now - p.time > agelimit then
 		return true
 	end
 
@@ -260,8 +300,28 @@ local function retpath_stale(sig, fact, homepos, homekey, now)
 	return math.sqrt(dx^2 + dy^2 + dz^2) > DEST_EPS
 end
 
---- Collect the destination candidates in stable key order: Node and
---- Character facts with a known position.
+--- The age limit before an entry goes stale: the revalidation
+--- interval capped by the TTL for a CONTINUOUS or NOW mark, the TTL
+--- for any other mark. Per-entry and age-respecting by
+--- construction - there is no bulk invalidate-all sweep, so an
+--- entry recomputed seconds ago (e.g. by a just-landed fact write)
+--- is skipped and picked up when it reaches the interval.
+-- @param fact the candidate fact
+-- @param revalidate the revalidation interval in seconds
+-- @treturn number the age limit in seconds
+local function entry_age_limit(fact, revalidate)
+	local mark = fact:getPathNeeded()
+
+	if mark == Fact.PATH.CONTINUOUS or mark == Fact.PATH.NOW then
+		return math.min(TTL, revalidate)
+	end
+	return TTL
+end
+
+--- Collect the marked destination candidates in stable key order:
+--- Node and Character facts carrying a path-needed mark with a
+--- known position; membership of the marked set is exactly the
+--- mark-driven `is_candidate` predicate.
 -- @param agent the Agent whose memory is scanned
 -- @treturn array of `{ key, fact }` sorted by key
 local function candidates(agent)
@@ -296,6 +356,22 @@ local function nodetype_fact(agent, nodetype)
 	end, utils.max_obj_confidence)
 end
 
+--- The ATTARGET goal's destination: the fact stored under the
+--- goal's memory key, beside that key; a key naming no fact
+--- resolves nil, so a key is never returned without its fact.
+-- @param agent the Agent whose memory is searched
+-- @param key the goal's destination memory key
+-- @return the destination fact, or nil
+-- @return the destination fact's memory key, or nil alongside it
+local function target_fact(agent, key)
+	local fact = agent:getFact(key)
+
+	if fact == nil then
+		return nil
+	end
+	return fact, key
+end
+
 --- Resolve the destination fact of the route the agent is currently
 --- executing: the plan goal's world state, read with the same
 --- goal-WS symbols the move actions resolve - ATNODE by node-fact
@@ -305,9 +381,11 @@ end
 --- destination's route than the one being flown. No plan under
 --- execution, or a goal naming no destination, resolves nil - which
 --- disables the corridor check: no executed route, no exit to
---- detect.
+--- detect - and the memory key resolves nil alongside the fact, so
+--- a key is never returned for a fact that is not in memory.
 -- @param agent the Agent whose plan is executing
 -- @return the destination fact, or nil
+-- @return the destination fact's memory key, or nil alongside it
 local function executed_destination(agent)
 	local plan = agent:getPlan()
 	if plan == nil then
@@ -329,7 +407,7 @@ local function executed_destination(agent)
 
 	prop = ws:get(WS.ID.ATTARGET)
 	if prop ~= nil and type(prop.value) == "string" then
-		return agent:getFact(prop.value)
+		return target_fact(agent, prop.value)
 	end
 
 	prop = ws:get(WS.ID.ATNODETYPE)
@@ -376,29 +454,46 @@ local function corridor_exit(agentpos, path)
 	return d > CORRIDOR
 end
 
---- Fast lane: the first candidate missing its path or an owed return
---- leg; return legs a candidate no longer owes are dropped in
---- passing. Facts composed later are served by this before any
---- staleness scan. The owed test walks over the hoisted homebase
---- position - home cannot change mid scan, so one read serves the
---- whole walk.
--- @tparam table cands the candidates in key order
+--- Classify what one candidate needs this pass. Return legs a
+--- candidate no longer owes are dropped in passing (the owed test
+--- walks over the hoisted homebase position - home cannot change
+--- mid scan, so one read serves the whole walk), then the entry is
+--- classified `pathless` when the forward path or an owed return
+--- leg is missing - the fast-lane tier a fact composed or marked
+--- later rides - `stale` when an existing entry fails its
+--- staleness inputs, and nil when it is current. Facts composed
+--- later are served by the pathless tier before any staleness
+--- scan of the rest of the list.
+-- @param fact the candidate fact
 -- @tparam table homepos the best homebase fact's position, or nil
--- @treturn table [optional] the candidate record `{ key, fact }`
--- @treturn [optional] boolean recompute the forward path
--- @treturn [optional] boolean recompute the return leg
-local function pathless(cands, homepos)
-	for _, cand in ipairs(cands) do
-		local f = cand.fact
-		local owed = homepos ~= nil and
-			not utils.is_homebase_fact(f)
-		if not owed and f.retpath ~= nil then
-			f.retpath = nil
-		end
-		if f.path == nil or (owed and f.retpath == nil) then
-			return cand, f.path == nil,
-			       owed and f.retpath == nil
-		end
+-- @param sig the current threat signature
+-- @param homekey the best homebase fact's memory key
+-- @param now the update pass's `timer.getTime()` snapshot
+-- @param revalidate the revalidation interval in seconds
+-- @return nil when the entry is current, else the string
+--   `pathless` or `stale`
+-- @return boolean recompute the forward path
+-- @return boolean recompute the return leg
+local function service_kind(fact, homepos, sig, homekey, now,
+			    revalidate)
+	local owed = homepos ~= nil and
+		not utils.is_homebase_fact(fact)
+	if not owed and fact.retpath ~= nil then
+		fact.retpath = nil
+	end
+
+	local fwd = fact.path == nil
+	local ret = owed and fact.retpath == nil
+	if fwd or ret then
+		return "pathless", fwd, ret
+	end
+
+	local limit = entry_age_limit(fact, revalidate)
+	local ps = path_stale(sig, fact, now, limit)
+	local rs = owed and retpath_stale(sig, fact, homepos,
+					  homekey, now, limit)
+	if ps or rs then
+		return "stale", ps, rs
 	end
 	return nil
 end
@@ -407,7 +502,9 @@ local FlightPath = class("FlightPath", Sensor)
 
 --- Constructor. The sensor runs at order 40 - after the Aircraft
 --- sensor (order 20) and FindTanker (order 30) publish the facts it
---- paths, before the Planning sensor (order 70) scores goals.
+--- paths, before the Planning sensor (order 70) scores goals. The
+--- adoption tracking fields start empty: no destination carries the
+--- `PATH.NOW` mark until a plan is adopted.
 -- @param agent the Agent the sensor is attached to
 function FlightPath:__init(agent)
 	Sensor.__init(self, agent, 40)
@@ -419,6 +516,8 @@ function FlightPath:__init(agent)
 	self._home = nil
 	self._homekey = nil
 	self._home_gen = nil
+	self._adoptedkey = nil
+	self._adoptedplan = nil
 end
 
 --- The agent's current threat signature, cached against the fact
@@ -437,11 +536,11 @@ function FlightPath:_getsig()
 	return self._sig
 end
 
---- The destination candidates in stable key order, cached against
---- the fact store's generation: any fact write or delete
---- re-derives the list, every other update reuses it - the
---- per-entry staleness checks still run on each update, only this
---- list's re-derivation is gated.
+--- The marked destination candidates in stable key order, cached
+--- against the fact store's generation: any fact write, delete or
+--- mark change re-derives the list, every other update reuses it -
+--- the per-entry staleness checks still run on each update, only
+--- this list's re-derivation is gated.
 -- @treturn array of `{ key, fact }` sorted by key
 function FlightPath:_getcands()
 	local gen = self.agent:getFactGen()
@@ -484,6 +583,10 @@ end
 --- search always returns; the entry is nil only if the search itself
 --- fails. Each route carries the meters of ring it flew as its
 --- risk, and both searches run over the agent's shared lattice.
+--- The return reports whether every requested route came back
+--- non-nil: a `PATH_ONCE` mark is cleared only after a successful
+--- recompute, while a nil route leaves the entry pathless and the
+--- mark untouched for a retry next pass.
 -- @param cand the candidate record `{ key, fact }`
 -- @param agentpos the agent's current position, Vec3
 -- @param sig the current threat signature
@@ -491,6 +594,7 @@ end
 -- @param homekey the best homebase fact's memory key
 -- @param dopath recompute the forward path
 -- @param doret recompute the return leg
+-- @treturn boolean true when every requested route was computed
 function FlightPath:_recompute(cand, agentpos, sig, home, homekey,
 			       dopath, doret)
 	local agent   = self.agent
@@ -509,6 +613,7 @@ function FlightPath:_recompute(cand, agentpos, sig, home, homekey,
 		margin      = margin,
 		pathanchors = agent:getDescKey("pathanchors") or ANCHORS,
 	}
+	local ok = true
 
 	if dopath then
 		local verts, risk = pathservice.route(agentpos,
@@ -516,6 +621,9 @@ function FlightPath:_recompute(cand, agentpos, sig, home, homekey,
 						   threats, opts)
 		fact.path = shape(verts, agentpos, sig, nil,
 				  fact:getPosition(), risk)
+		if fact.path == nil then
+			ok = false
+		end
 	end
 
 	if doret then
@@ -524,7 +632,11 @@ function FlightPath:_recompute(cand, agentpos, sig, home, homekey,
 						   threats, opts)
 		fact.retpath = shape(verts, nil, sig, homekey,
 				     home:getPosition(), risk)
+		if fact.retpath == nil then
+			ok = false
+		end
 	end
+	return ok
 end
 
 --- Rejoin splice after a corridor exit: the nearest route segment's
@@ -594,10 +706,15 @@ function FlightPath:_rejoin(fact, agentpos)
 	}
 end
 
---- Find the candidate to recompute this tick: the pathless fast lane
---- first, then the first candidate with a stale entry in key order.
---- The agent's position is never an input - inactive candidates are
---- not agent-position-checked.
+--- Find the candidate to recompute this tick: at most one, picked
+--- from the marked set in stable key order by tier - first any
+--- `PATH.NOW` entry needing service (pathless or stale), then the
+--- first pathless entry (the fast lane a fact composed or marked
+--- later rides), then the first stale entry. Priority is mark data:
+--- the scan never resolves the plan goal or compares candidate keys
+--- against the tracked destination to order candidates. The agent's
+--- position is never an input - inactive candidates are not
+--- agent-position-checked.
 -- @param sig the current threat signature
 -- @tparam table home the best homebase fact
 -- @param homekey the best homebase fact's memory key
@@ -613,32 +730,86 @@ function FlightPath:_scan(sig, home, homekey)
 	-- one clock read per pass: every staleness decision in the
 	-- walk is made against the same instant
 	local now = timer.getTime()
+	local revalidate = self.agent:getDescKey(
+		"pathRevalidateSecs") or REVALIDATE
 
-	local cand, dopath, doret = pathless(cands, homepos)
-	if cand ~= nil then
-		return cand, dopath, doret
-	end
-
+	-- tier bookkeeping: the best (lowest) tier wins, and the
+	-- first entry of that tier in key order - tier 2 is the
+	-- pathless fast lane, tier 3 the first stale entry; a NOW
+	-- entry needing service outranks both and returns at once
+	local pick
 	for _, entry in ipairs(cands) do
-		local f = entry.fact
-		local owed = homepos ~= nil and
-			not utils.is_homebase_fact(f)
-		local ps = path_stale(sig, f, now)
-		local rs = owed and retpath_stale(sig, f, homepos,
-			homekey, now)
-		if ps or rs then
-			return entry, ps, rs
+		local kind, fwd, ret = service_kind(entry.fact,
+			homepos, sig, homekey, now, revalidate)
+		if kind ~= nil then
+			if entry.fact:getPathNeeded() == Fact.PATH.NOW then
+				return entry, fwd, ret
+			end
+			local tier = 2
+			if kind == "stale" then
+				tier = 3
+			end
+			if pick == nil or tier < pick[4] then
+				pick = { entry, fwd, ret, tier, }
+			end
 		end
+	end
+	if pick ~= nil then
+		return pick[1], pick[2], pick[3]
 	end
 	return nil
 end
 
---- Periodic update: cheap validation over all candidates, at most
---- one heavy operation per tick - the birth ramp's pathless
---- candidate first (setup pathed nothing, so the first passes
---- serve one candidate each), else the first stale entry, else the
---- executed-route corridor check, whose rejoin splice is the one
---- response to a corridor exit.
+--- Adopt a destination as the agent's current objective: mark it
+--- `PATH.NOW` through the Agent and demote the previously tracked
+--- destination to `PATH.OFF` - the single-NOW invariant, this
+--- method being the only writer of the mark. The adopted
+--- destination's existing path is deliberately not cleared: a valid
+--- stored route is served as-is, a stale one is recomputed by the
+--- scan's staleness rules, and a replaced fact object arrives
+--- pathless and takes the fast lane. A nil key clears the old mark
+--- and tracks nothing; re-adopting the same destination keeps its
+--- NOW mark without a demote/remount cycle.
+-- @param key the newly adopted destination's memory key, or nil
+--   when the plan names no destination
+-- @return none
+function FlightPath:_adopt(key)
+	local agent = self.agent
+	local prev = self._adoptedkey
+
+	if key ~= nil and key ~= prev then
+		agent:markPath(key, Fact.PATH.NOW)
+	end
+	if prev ~= nil and prev ~= key then
+		agent:markPath(prev, Fact.PATH.OFF)
+	end
+	self._adoptedkey = key
+	self._adoptedplan = agent:getPlan()
+end
+
+--- Plan adoption hook, dispatched synchronously by `Agent:replan()`
+--- through the sensor list after the plan has been cleared. The
+--- dispatch therefore runs plan-less: a nil resolution demotes the
+--- tracked destination here, and the destination of the plan
+--- Planning adopts next is marked `PATH.NOW` by the update pass's
+--- adoption check - one pass of latency, never a deadlock. A call
+--- with a plan in hand adopts that plan's destination immediately.
+-- @return none
+function FlightPath:onReplan()
+	local _, key = executed_destination(self.agent)
+	self:_adopt(key)
+end
+
+--- Periodic update: plan adoption first (a new plan object marks
+--- its destination `PATH.NOW` before this pass's scan, so an
+--- adopted-but-unmarked fact is served within the pass), then cheap
+--- validation over the marked candidates, at most one heavy
+--- operation per tick - the birth ramp's pathless marked candidate
+--- first (setup pathed nothing, so the first passes serve one
+--- candidate each), else the first stale entry in tier order, else
+--- the executed-route corridor check, whose rejoin splice is the
+--- one response to a corridor exit. A successful recompute clears a
+--- `PATH_ONCE` mark; a nil route keeps it for a retry next pass.
 --
 -- No world state symbols are written at runtime;
 -- sensors publish memory facts only.
@@ -647,14 +818,25 @@ end
 --     ran this tick, stopping further sensor processing for this
 --     update window
 function FlightPath:update()
+	local plan = self.agent:getPlan()
+	if plan ~= self._adoptedplan then
+		local _, key = executed_destination(self.agent)
+		self:_adopt(key)
+	end
+
 	local point = self.agent:getPoint()
 	local sig = self:_getsig()
 	local home, homekey = self:_getbesthome()
 
 	local cand, dopath, doret = self:_scan(sig, home, homekey)
 	if cand ~= nil then
-		self:_recompute(cand, vector.Vec3(point), sig, home,
-				homekey, dopath, doret)
+		local ok = self:_recompute(cand, vector.Vec3(point),
+					   sig, home, homekey, dopath,
+					   doret)
+		if ok and
+		   cand.fact:getPathNeeded() == Fact.PATH.ONCE then
+			self.agent:markPath(cand.key, Fact.PATH.OFF)
+		end
 		return true
 	end
 
