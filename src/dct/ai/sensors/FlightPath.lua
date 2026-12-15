@@ -66,14 +66,15 @@
 -- flight-profile computation), so no atmosphere calls happen here.
 -- @classmod dct.ai.sensors.FlightPath
 
-local class    = require("dcsext.class")
-local vector   = require("dcsext.vector")
-local Sensor   = require("dct.interfaces.Sensor")
-local Fact     = require("dct.interfaces.Fact")
-local NodeFact = require("dct.objects.NodeFact")
-local WS       = require("dct.ai.WorldState")
-local pathfind = require("dct.ai.pathfind")
-local utils    = require("dct.ai.utils")
+local class       = require("dcsext.class")
+local vector      = require("dcsext.vector")
+local Sensor      = require("dct.interfaces.Sensor")
+local Fact        = require("dct.interfaces.Fact")
+local NodeFact    = require("dct.objects.NodeFact")
+local WS          = require("dct.ai.WorldState")
+local pathfind    = require("dct.ai.pathfind")
+local pathservice = require("dct.ai.pathservice")
+local utils       = require("dct.ai.utils")
 
 --- Default agent buffer in meters (1.5 NM): the radius of the
 -- agent's own clearance circle, applied to the true-radius threats
@@ -120,27 +121,6 @@ local function is_threat(fact)
 	return fact.type == Fact.TYPES.THREAT
 end
 
---- Fingerprint of the agent's threat facts: memory keys (each
---- threat fact's `getName`), standard string representations of the
---- positions, and radii, sorted for stability. Any threat change
---- flips the signature and invalidates the entries priced against
---- the old obstacle set.
--- @param agent the Agent whose memory is scanned
--- @treturn string the threat signature
-local function threat_sig(agent)
-	local parts = {}
-
-	for key, fact in agent:iterateFacts(is_threat) do
-		if fact:getPosition() ~= nil then
-			parts[#parts + 1] = string.format("%s|%s|%g",
-				tostring(key), tostring(fact:getPosition()),
-				fact.radius)
-		end
-	end
-	table.sort(parts)
-	return table.concat(parts, ";")
-end
-
 --- Collect the threat facts as geometry-module obstacles.
 -- @param agent the Agent whose memory is scanned
 -- @treturn array of `{ position, radius }`
@@ -156,6 +136,19 @@ local function collect_threats(agent)
 		end
 	end
 	return list
+end
+
+--- Fingerprint of the agent's threat facts: the path service's
+--- geometric signature over the collected obstacle set - positions
+--- and radii only, sorted for stability - so memory keys are
+--- deliberately not part of it: two agents over the same
+--- geometric threat set fingerprint identically. Any threat change
+--- flips the signature and invalidates the entries priced against
+--- the old obstacle set.
+-- @param agent the Agent whose memory is scanned
+-- @treturn string the threat signature
+local function threat_sig(agent)
+	return pathservice.threat_sig(collect_threats(agent))
 end
 
 --- Map a geometry-module route onto a fact's tagged-points path

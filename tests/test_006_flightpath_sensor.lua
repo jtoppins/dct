@@ -379,7 +379,7 @@ describe("dct.ai.sensors.FlightPath", function()
 		assert.is_not_nil(agent:getFact(charkey("tanker-1")).path)
 	end)
 
-	it("fingerprints threats by memory name and position", function()
+	it("fingerprints threats by position and radius", function()
 		local agent = mkagent()
 		agent:setFact("dest-1", mknode("dest-1", 20000, 0))
 		agent:setFact(threatkey("dup"),
@@ -394,13 +394,15 @@ describe("dct.ai.sensors.FlightPath", function()
 		ramp(sensor)
 		local sig = agent:getFact("dest-1").path.sig
 
-		-- the memory name (the fact's getName) leads each entry
-		-- and the position's standard representation follows;
-		-- a same-named Group and Unit threat coexist
+		-- the geometric fingerprint: the position's standard
+		-- representation beside the radius leads each entry;
+		-- memory keys are deliberately not part of it, so a
+		-- same-named Group and Unit threat coexist as two
+		-- geometry entries
 		assert.is_not_nil(string.find(sig,
-			"threat:Group.dup|(10000, 0, 0)|3000", 1, true))
+			"(10000, 0, 0)|3000", 1, true))
 		assert.is_not_nil(string.find(sig,
-			"threat:Unit.dup|(12000, 0, 4000)|2000", 1, true))
+			"(12000, 0, 4000)|2000", 1, true))
 	end)
 
 	it("serves pathless candidates one per tick", function()
