@@ -411,8 +411,6 @@ local FlightPath = class("FlightPath", Sensor)
 function FlightPath:__init(agent)
 	Sensor.__init(self, agent, 40)
 	self._lattice = nil
-	self._lattice_sig = nil
-	self._lattice_margin = nil
 	self._sig = nil
 	self._sig_gen = nil
 	self._cands = nil
@@ -477,27 +475,6 @@ function FlightPath:_getbesthome()
 	return self._home, self._homekey
 end
 
---- The agent's threat lattice: the terminal-independent geometry
--- of the current threat set and buffer, keyed by exactly the two
--- inputs that change it - the threat signature and `pathmargin`.
--- An unchanged key hands back the same object, so every candidate's
--- forward path and return leg share one build; a changed key
--- rebuilds immediately, the existing signature mechanism doing the
--- invalidation with no extra generation counter.
--- @param sig the current threat signature
--- @tparam table threats the current obstacle set
--- @param margin the agent's buffer in meters
--- @treturn table the lattice for (sig, margin)
-function FlightPath:_getlattice(sig, threats, margin)
-	if self._lattice == nil or self._lattice_sig ~= sig or
-	   self._lattice_margin ~= margin then
-		self._lattice = pathfind.lattice(threats, margin)
-		self._lattice_sig = sig
-		self._lattice_margin = margin
-	end
-	return self._lattice
-end
-
 --- Recompute the stale entries of one candidate, at most two A*
 --- searches: the forward path from the agent's position to the
 --- destination, and the return leg from the destination to the best
@@ -519,14 +496,21 @@ function FlightPath:_recompute(cand, agentpos, sig, home, homekey,
 	local fact    = cand.fact
 	local threats = collect_threats(agent)
 	local margin  = agent:getDescKey("pathmargin") or MARGIN
+	-- The service recomputes the geometric signature here (in
+	-- lattice) and again inside route: two extra sig builds per
+	-- stale candidate, the price of custody living content-keyed
+	-- in the service instead of keyed by the agent's cached sig.
+	-- Revisit when the second consumer (ground/ship pathing, or
+	-- missions over the IntelStore) settles whether the service
+	-- should accept a precomputed sig.
+	self._lattice = pathservice.lattice(threats, margin)
 	local opts    = {
 		margin      = margin,
-		lattice     = self:_getlattice(sig, threats, margin),
 		pathanchors = agent:getDescKey("pathanchors") or ANCHORS,
 	}
 
 	if dopath then
-		local verts, risk = pathfind.route(agentpos,
+		local verts, risk = pathservice.route(agentpos,
 						   fact:getPosition(),
 						   threats, opts)
 		fact.path = shape(verts, agentpos, sig, nil,
@@ -534,7 +518,7 @@ function FlightPath:_recompute(cand, agentpos, sig, home, homekey,
 	end
 
 	if doret then
-		local verts, risk = pathfind.route(fact:getPosition(),
+		local verts, risk = pathservice.route(fact:getPosition(),
 						   home:getPosition(),
 						   threats, opts)
 		fact.retpath = shape(verts, nil, sig, homekey,
@@ -560,9 +544,7 @@ end
 --- lane re-attempts a full route.
 -- @param fact the executed route's destination fact
 -- @param agentpos the agent's current position, Vec3
--- @param sig the current threat signature, keying the shared
---   lattice the connector search runs over
-function FlightPath:_rejoin(fact, agentpos, sig)
+function FlightPath:_rejoin(fact, agentpos)
 	local agent  = self.agent
 	local path   = fact.path
 	local fixidx = nearest_segment(path, agentpos)
@@ -570,12 +552,12 @@ function FlightPath:_rejoin(fact, agentpos, sig)
 
 	local threats = collect_threats(agent)
 	local margin = agent:getDescKey("pathmargin") or MARGIN
+	self._lattice = pathservice.lattice(threats, margin)
 	local opts = {
 		margin      = margin,
-		lattice     = self:_getlattice(sig, threats, margin),
 		pathanchors = agent:getDescKey("pathanchors") or ANCHORS,
 	}
-	local verts = pathfind.route(vector.Vec2(agentpos), fixv,
+	local verts = pathservice.route(vector.Vec2(agentpos), fixv,
 				     threats, opts)
 	if verts == nil then
 		fact.path = nil
@@ -683,7 +665,7 @@ function FlightPath:update()
 		-- one
 		local agentpos = vector.Vec3(point)
 		if corridor_exit(agentpos, fact.path) then
-			self:_rejoin(fact, agentpos, sig)
+			self:_rejoin(fact, agentpos)
 			return true
 		end
 	end
