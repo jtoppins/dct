@@ -5,14 +5,18 @@
 -- to cover the receiver's refuel deficit), and maintains a single
 -- sticky A2ARefuel goal against the selected tanker. The composition
 -- publishes memory facts only - the tanker's Character fact keyed
--- by the fact's own memory name (`getName`), plus the A2ARefuel
--- GoalFact - and never writes world state. Cadence is 600 s
+-- by the fact's own memory name (`getName`), carrying
+-- `Fact.PATH.CONTINUOUS` so FlightPath keeps a route to it for
+-- A2ARefuel's plannability gate, plus the A2ARefuel GoalFact - and
+-- never writes world state. Cadence is 600 s
 -- because tankers do not change often: the composition runs on
 -- the sensor's first update pass (the arm-at-end contract leaves
 -- the cadence timer un-armed until that pass ends) and again on
 -- each expiry, while update() returns false between expiries as
 -- back-pressure. A still-usable pinned tanker keeps its goal across
--- expiries; only its fact position is refreshed in place, so a
+-- expiries; only its fact position is refreshed in place (the
+-- refresh also re-asserts the fact's `Fact.PATH.CONTINUOUS` mark
+-- idempotently, healing an adoption-cycle demotion), so a
 -- marginally closer usable tanker never causes mid-run plan churn.
 -- Discovery is
 -- cadence-driven: a receiver whose first pass runs before its
@@ -86,11 +90,14 @@ end
 --- Refresh the pinned tanker's character fact position in place when
 -- the pin still exists in the current service list and still passes
 -- the usability gate; the fact table and the goal are untouched so
--- the plan is not churned. The paired A2ARefuel goal fact is not
--- re-checked here: retire is the sole deleter of that fact and it
--- always clears the pin with it, so a live pin implies a live goal.
--- Returns false when the pin must be reselected (no pin, tanker gone,
--- or gate failed).
+-- the plan is not churned. The fact's `Fact.PATH.CONTINUOUS` mark is
+-- re-asserted on the same pass - idempotent, and never over an
+-- adoption-owned `Fact.PATH.NOW` - so a mark an adoption cycle
+-- demoted is healed without recomposition. The paired A2ARefuel goal
+-- fact is not re-checked here: retire is the sole deleter of that
+-- fact and it always clears the pin with it, so a live pin implies a
+-- live goal. Returns false when the pin must be reselected (no pin,
+-- tanker gone, or gate failed).
 local function try_refresh(self, units, deficit)
 	local key = self._pin
 	if key == nil then
@@ -110,6 +117,12 @@ local function try_refresh(self, units, deficit)
 	end
 
 	fact:setPosition(vector.Vec3(unit:getPoint()))
+	-- re-assert the mark idempotently: an adoption cycle may
+	-- have demoted the pinned fact to OFF, and NOW belongs to
+	-- adoption alone
+	if fact:getPathNeeded() ~= Fact.PATH.NOW then
+		self.agent:markPath(key, Fact.PATH.CONTINUOUS)
+	end
 	return true
 end
 
@@ -144,7 +157,9 @@ end
 -- previously composed for the named tanker; a nil key is a no-op.
 -- The character fact is deleted by the pin, which is the composed
 -- memory name the sensor stored it under (CharacterFact composition
--- is tanker-exclusive today).
+-- is tanker-exclusive today). The path mark lives on the fact, so
+-- the retirement removes the mark with it - no `Fact.PATH.OFF`
+-- demotion call is needed and no stale mark outlives the fact.
 local function retire(agent, key)
 	if key == nil then
 		return
@@ -164,8 +179,12 @@ end
 -- is still usable; otherwise retire the previous character fact and
 -- goal fact and compose a character fact (keyed by the fact's
 -- memory name) plus an A2ARefuel GoalFact carrying the same name as
--- the nearest usable tanker. With no usable tankers everything is
--- retired and nothing is composed.
+-- the nearest usable tanker. The composed fact is marked
+-- `Fact.PATH.CONTINUOUS` the moment it lands - CONTINUOUS rather
+-- than ONCE because the tanker is mobile and a once-computed path
+-- strands stale; A2ARefuel's adoption re-marks it `Fact.PATH.NOW`
+-- on top. With no usable tankers everything is retired and nothing
+-- is composed.
 local function compose(self)
 	local agent = self.agent
 	local units = discover(agent)
@@ -187,6 +206,7 @@ local function compose(self)
 					    IMPORTANCE)
 	local key = fact:getKey()
 	agent:setFact(key, fact)
+	agent:markPath(key, Fact.PATH.CONTINUOUS)
 	agent:setFact(nil, GoalFact(A2ARefuel(key)))
 	self._pin = key
 end
